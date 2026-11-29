@@ -263,27 +263,30 @@ def upload_manifest(bucket: str, manifest_path: Path):
 def get_state_config(state_code: str, repo_root: Path) -> dict:
     if state_code in STATE_CONFIGS:
         return STATE_CONFIGS[state_code]
-    reg_path = repo_root / "scripts" / "states" / "registry.json"
-    if reg_path.exists():
-        reg = json.loads(reg_path.read_text(encoding="utf-8"))
-        if state_code in reg:
-            c = reg[state_code]
-            return {
-                "bucket": f"outland-{state_code}-packs",
-                "worker_prefix": f"/{state_code}",
-                "user_agent": f"Outland{state_code.upper()}/1.0.0",
-                "core_title": f"{c['name']} Core Pack",
-                "core_subtitle": c["coreSubtitle"],
-                "core_files": [
-                    f"{state_code}_basemap.pmtiles",
-                    f"{state_code}_parcels.pmtiles",
-                    f"{state_code}_public_hunt.pmtiles",
-                    f"{state_code}_sat_base_z0_13.pmtiles",
-                    f"{state_code}_search.db",
-                    f"{state_code}_terrain_z0_12.pmtiles",
-                ],
-                "regions": [(r["id"], r["title"], r["subtitle"], r["bbox"]) for r in c["regions"]],
-            }
+    for reg_path in (
+        repo_root / "regions" / "registry.json",
+        repo_root / "scripts" / "states" / "registry.json",
+    ):
+        if reg_path.exists():
+            reg = json.loads(reg_path.read_text(encoding="utf-8"))
+            if state_code in reg:
+                c = reg[state_code]
+                return {
+                    "bucket": f"outland-{state_code}-packs",
+                    "worker_prefix": f"/{state_code}",
+                    "user_agent": f"Outland{state_code.upper()}/1.0.0",
+                    "core_title": f"{c['name']} Core Pack",
+                    "core_subtitle": c["coreSubtitle"],
+                    "core_files": [
+                        f"{state_code}_basemap.pmtiles",
+                        f"{state_code}_parcels.pmtiles",
+                        f"{state_code}_public_hunt.pmtiles",
+                        f"{state_code}_sat_base_z0_13.pmtiles",
+                        f"{state_code}_search.db",
+                        f"{state_code}_terrain_z0_12.pmtiles",
+                    ],
+                    "regions": [(r["id"], r["title"], r["subtitle"], r["bbox"]) for r in c["regions"]],
+                }
     raise KeyError(f"Unknown state code: {state_code}")
 
 
@@ -302,21 +305,24 @@ def build_manifest(state_code: str, items: list[dict], repo_root: Path) -> dict:
 
     # Prefer exact 2-mile buffered bboxes from state regions GeoJSON if present
     geo_bboxes = {}
-    geo_map = {
-        "id": repo_root / "scripts" / "idaho" / "id_regions_buffered.geojson",
-        "wy": repo_root / "scripts" / "wyoming" / "wy_regions_buffered.geojson",
-        "co": repo_root / "scripts" / "colorado" / "co_regions_buffered.geojson",
-        "nm": repo_root / "scripts" / "newmexico" / "nm_regions_buffered.geojson",
-        "ut": repo_root / "scripts" / "utah" / "ut_regions_buffered.geojson",
-    }
-    if state_code in geo_map:
-        geo_path = geo_map[state_code]
-        if geo_path.exists():
+    geo_candidates = [
+        repo_root / "regions" / f"{state_code}_regions_buffered.geojson",
+        {
+            "id": repo_root / "scripts" / "idaho" / "id_regions_buffered.geojson",
+            "wy": repo_root / "scripts" / "wyoming" / "wy_regions_buffered.geojson",
+            "co": repo_root / "scripts" / "colorado" / "co_regions_buffered.geojson",
+            "nm": repo_root / "scripts" / "newmexico" / "nm_regions_buffered.geojson",
+            "ut": repo_root / "scripts" / "utah" / "ut_regions_buffered.geojson",
+        }.get(state_code),
+    ]
+    for geo_path in geo_candidates:
+        if geo_path and geo_path.exists():
             fc = json.loads(geo_path.read_text(encoding="utf-8"))
             for feat in fc.get("features") or []:
                 p = feat.get("properties") or {}
                 if p.get("kind") == "buffered_2mi" and len(p.get("bbox") or []) == 4:
                     geo_bboxes[p["regionId"]] = [round(float(v), 4) for v in p["bbox"]]
+            break
 
     regions = []
     for rid, title, sub, default_bb in cfg["regions"]:
@@ -360,9 +366,10 @@ def build_manifest(state_code: str, items: list[dict], repo_root: Path) -> dict:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Generate and publish R2 manifest.json for Outland MT or Outland ID.")
+    ap = argparse.ArgumentParser(description="Generate and publish R2 manifest.json for Outland Maps states.")
     ap.add_argument("--state", choices=["mt", "id", "wy", "co", "nm", "ut", "wi", "az", "nv", "sd", "ia", "in", "oh", "fl", "va"], default="mt", help="Target state bucket (default: mt)")
     ap.add_argument("--dry-run", action="store_true", help="Print manifest summary without uploading")
+    ap.add_argument("--skip-verify", action="store_true", help="Skip live HTTP Worker verification after R2 upload")
     args = ap.parse_args()
 
     repo_root = Path(__file__).resolve().parents[1]
@@ -383,7 +390,7 @@ def main():
         print(f"  {r['id'].upper()}: {len(r['hdFiles'])} HD + {len(r['lidarFiles'])} LiDAR ({hd_sz:.2f} GiB) / {len(r['ultraZ17Files'])} z17 ({z17_sz:.2f} GiB)")
 
     if args.dry_run:
-        print("Dry run complete â€” manifest not uploaded.")
+        print("Dry run complete -- manifest not uploaded.")
         return
 
     with tempfile.TemporaryDirectory(prefix=f"outland_manifest_{args.state}_") as td:
@@ -391,6 +398,10 @@ def main():
         tmp_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         print(f"2/3 Uploading manifest.json -> r2://{bucket}/manifest.json...")
         upload_manifest(bucket, tmp_manifest)
+
+    if args.skip_verify or not WORKER_BASE:
+        print(f"3/3 Manifest v{manifest['version']} uploaded to r2://{bucket}/manifest.json (HTTP verify skipped).")
+        return
 
     verify_url = f"{WORKER_BASE}{cfg['worker_prefix']}/manifest.json"
     print(f"3/3 Verifying live Cloudflare Worker: {verify_url}")

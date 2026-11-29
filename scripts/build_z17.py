@@ -96,24 +96,52 @@ def upload_verify_and_cleanup(local_path: Path, bucket: str, remote_key: str):
     os.remove(local_path)
 
 
-def load_state_regions(state_code: str) -> tuple[str, list[dict]]:
+def load_state_regions(state_code: str, load_geometry: bool = True) -> tuple[str, list[dict]]:
     geo_path = REGIONS_DIR / f"{state_code}_regions_buffered.geojson"
     if geo_path.exists():
-        from shapely.geometry import shape
+        shape_fn = None
+        if load_geometry:
+            from shapely.geometry import shape as shape_fn
 
         fc = json.loads(geo_path.read_text(encoding="utf-8"))
-        out = []
+        by_id: dict[str, tuple[int, dict]] = {}
         for feat in fc.get("features", []):
             props = feat.get("properties") or {}
-            geom = shape(feat["geometry"])
-            rid = str(props.get("id") or props.get("region_id") or "").strip().lower()
+            rid = str(
+                props.get("regionId")
+                or props.get("id")
+                or props.get("region_id")
+                or ""
+            ).strip().lower()
             if not rid:
-                num = props.get("region_num") or props.get("REGION") or props.get("id")
+                num = props.get("regionNum") or props.get("region_num") or props.get("REGION")
+                if num is None:
+                    raise ValueError(f"Feature in {geo_path.name} missing regionId/regionNum: {props}")
                 rid = f"r{num}"
-            title = str(props.get("title") or props.get("name") or rid.upper())
-            minx, miny, maxx, maxy = geom.bounds
-            out.append({"id": rid, "title": title, "bbox": [minx, miny, maxx, maxy], "geom": geom})
-        out.sort(key=lambda r: r["id"])
+            kind = str(props.get("kind") or "").strip().lower()
+            # Prefer buffered_2mi polygons over exact polygons when both exist in the same GeoJSON (e.g. Idaho).
+            priority = 2 if "buffered" in kind else (1 if kind == "" else 0)
+            title = str(props.get("regionName") or props.get("title") or props.get("name") or rid.upper())
+            if load_geometry and shape_fn is not None:
+                geom = shape_fn(feat["geometry"])
+                minx, miny, maxx, maxy = geom.bounds
+                bbox = [minx, miny, maxx, maxy]
+            else:
+                geom = None
+                bbox = props.get("bbox") or [0.0, 0.0, 0.0, 0.0]
+            entry = {"id": rid, "title": title, "bbox": bbox, "geom": geom}
+            prev = by_id.get(rid)
+            if prev is None or priority >= prev[0]:
+                by_id[rid] = (priority, entry)
+
+        def region_sort_key(r: dict):
+            s = r["id"]
+            if s.startswith("r") and s[1:].isdigit():
+                return (0, int(s[1:]), s)
+            return (1, 0, s)
+
+        out = [pair[1] for pair in by_id.values()]
+        out.sort(key=region_sort_key)
         names = {"id": "Idaho", "wy": "Wyoming", "co": "Colorado", "nm": "New Mexico", "ut": "Utah"}
         return names.get(state_code, state_code.upper()), out
 
@@ -320,7 +348,7 @@ def main():
     args = ap.parse_args()
 
     st = args.state.strip().lower()
-    state_name, regions = load_state_regions(st)
+    state_name, regions = load_state_regions(st, load_geometry=not args.list_regions)
     if args.list_regions:
         print(json.dumps([r["id"] for r in regions]))
         return
