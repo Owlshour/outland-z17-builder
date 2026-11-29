@@ -442,7 +442,7 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
     import numpy as np
     import rasterio
     from PIL import Image
-    from rasterio.windows import from_bounds
+    from rasterio.windows import Window, from_bounds
 
     if check_r2 and remote_object_exists(get_r2_s3_client(), bucket, out_name) is not None:
         print(f"[SKIP-R2] {out_name} already live in R2", flush=True)
@@ -574,13 +574,29 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                     try:
                         vrt = cog_cache.get_vrt(href, force_reopen=(attempt > 0))
                         win = from_bounds(xmin, ymin, xmax, ymax, transform=vrt.transform)
-                        arr = vrt.read(
+                        full_win = Window(0, 0, vrt.width, vrt.height)
+                        try:
+                            inter = win.intersection(full_win)
+                        except Exception:
+                            arr = None
+                            break
+                        if inter.width < 1.0 or inter.height < 1.0:
+                            arr = None
+                            break
+                        cx0 = max(0, min(2048, int(round((inter.col_off - win.col_off) * 2048.0 / win.width))))
+                        cx1 = max(0, min(2048, int(round((inter.col_off + inter.width - win.col_off) * 2048.0 / win.width))))
+                        cy0 = max(0, min(2048, int(round((inter.row_off - win.row_off) * 2048.0 / win.height))))
+                        cy1 = max(0, min(2048, int(round((inter.row_off + inter.height - win.row_off) * 2048.0 / win.height))))
+                        if cx1 <= cx0 or cy1 <= cy0:
+                            arr = None
+                            break
+                        sub = vrt.read(
                             indexes=[1, 2, 3],
-                            window=win,
-                            out_shape=(3, 2048, 2048),
-                            boundless=True,
-                            fill_value=0,
+                            window=inter,
+                            out_shape=(3, cy1 - cy0, cx1 - cx0),
                         )
+                        arr = np.zeros((3, 2048, 2048), dtype=np.uint8)
+                        arr[:, cy0:cy1, cx0:cx1] = sub
                         break
                     except Exception as exc:
                         with err_lock:
