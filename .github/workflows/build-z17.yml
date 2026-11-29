@@ -1,0 +1,92 @@
+name: Build Ultra-HD (z17) NAIP Satellite Packs
+
+on:
+  workflow_dispatch:
+    inputs:
+      state:
+        description: "2-letter state code"
+        required: true
+        type: choice
+        options: [id, wy, co, nm, ut, wi, az, nv, sd, ia, in, oh, fl, va]
+      regions:
+        description: "Comma-separated regions (e.g. r1,r2) or 'all'"
+        required: false
+        default: "all"
+      threads:
+        description: "Concurrent USGSNAIPPlus super-tile workers per runner (keep <= 6)"
+        required: false
+        default: "6"
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      regions_json: ${{ steps.meta.outputs.regions_json }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --break-system-packages -q shapely
+      - id: meta
+        run: |
+          WANT="${{ inputs.regions || 'all' }}"
+          if [ "$WANT" = "all" ]; then
+            REGS=$(python3 scripts/build_z17.py --state "${{ inputs.state }}" --list-regions)
+          else
+            REGS=$(python3 -c "import json; print(json.dumps([x.strip().lower() for x in '${WANT}'.split(',') if x.strip()]))")
+          fi
+          echo "regions_json=$REGS" >> "$GITHUB_OUTPUT"
+          echo "Planned z17 regions for ${{ inputs.state }}: $REGS"
+
+  build-z17:
+    needs: [plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        region: ${{ fromJson(needs.plan.outputs.regions_json) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free Runner Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift || true
+          df -h /
+      - name: Install go-pmtiles & Python deps
+        run: |
+          PMTILES_URL=$(curl -fsSL -H "User-Agent: OutlandZ17Builder/1.0" -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/protomaps/go-pmtiles/releases/latest | grep -Eo 'https://[^"]+Linux_x86_64\.tar\.gz' | head -n 1)
+          curl -fsSL "$PMTILES_URL" | sudo tar -xz -C /usr/local/bin pmtiles
+          sudo chmod +x /usr/local/bin/pmtiles
+          python3 -m pip install --break-system-packages -q boto3 requests pillow shapely
+      - name: Build & Upload ${{ inputs.state }} ${{ matrix.region }} Ultra-HD (z17)
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          python3 -u scripts/build_z17.py \
+            --state "${{ inputs.state }}" \
+            --regions "${{ matrix.region }}" \
+            --threads "${{ inputs.threads || '6' }}" \
+            --max-tiles-per-part 160000 \
+            --check-r2
+
+  publish-manifest:
+    needs: [build-z17]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --break-system-packages -q boto3
+      - name: Update R2 manifest.json with newly uploaded z17 packs
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: python3 -u tools/deploy_r2.py --state "${{ inputs.state }}" --skip-verify

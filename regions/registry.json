@@ -1,0 +1,255 @@
+{
+  "wi": {
+    "name": "Wisconsin",
+    "agency": "WDNR",
+    "unitLabel": "DMU",
+    "bbox": [-92.95, 42.45, -86.75, 47.15],
+    "coreSubtitle": "All 72 WI counties parcels, WDNR Managed Lands, County Forests, DMUs & offline search",
+    "parcelUrls": [
+      "https://services3.arcgis.com/n6uYoouQZW75n5WI/arcgis/rest/services/Wisconsin_Statewide_Parcels_DB/FeatureServer/0"
+    ],
+    "publicLandUrls": [
+      { "url": "https://dnrmaps.wi.gov/arcgis/rest/services/LF_DML/LF_AGOL_STAGING_WTM_Ext/MapServer/1", "agency": "WDNR" },
+      { "url": "https://services5.arcgis.com/Ul9AyFFeFTjf08DW/arcgis/rest/services/County_Forests/FeatureServer/0", "agency": "LOCAL" }
+    ],
+    "gmuUrl": "https://dnrmaps.wi.gov/arcgis/rest/services/WM_CWD/WM_DMU_MSU_DMZ_Ext/MapServer/2",
+    "accessUrl": "https://dnrmaps.wi.gov/arcgis/rest/services/LF_DML/LF_AGOL_STAGING_WTM_Ext/MapServer/0",
+    "bmaUrl": null,
+    "regions": [
+      { "id": "r1", "title": "Region 1 \u2014 Northwoods", "subtitle": "Hayward, Rhinelander, Ashland, Chequamegon-Nicolet NF", "bbox": [-92.95, 45.20, -87.60, 47.15] },
+      { "id": "r2", "title": "Region 2 \u2014 West & Driftless", "subtitle": "Eau Claire, La Crosse, Viroqua, Buffalo County", "bbox": [-92.95, 43.30, -90.00, 45.35] },
+      { "id": "r3", "title": "Region 3 \u2014 Central & Northeast", "subtitle": "Wausau, Green Bay, Stevens Point, Marinette", "bbox": [-90.20, 43.80, -86.90, 45.80] },
+      { "id": "r4", "title": "Region 4 \u2014 Southern & Kettle Moraine", "subtitle": "Madison, Milwaukee, Dodgeville, Janesville", "bbox": [-91.20, 42.45, -87.60, 44.00] }
+    ],
+    "seedPlaces": [
+      ["Madison", "Dane County \u2022 WI Capital", "CITY", 43.0731, -89.4012],
+      ["Green Bay", "Brown County \u2022 Northeast WI", "CITY", 44.5133, -88.0133],
+      ["Eau Claire", "Eau Claire County \u2022 West-Central WI", "CITY", 44.8113, -91.4985],
+      ["Hayward", "Sawyer County \u2022 Northwoods", "TOWN", 46.0130, -91.4846],
+      ["La Crosse", "La Crosse County \u2022 Driftless Area", "CITY", 43.8014, -91.2396]
+    ]
+  },
+  "az": {
+    "name": "Arizona",
+    "agency": "AZGFD",
+    "unitLabel": "GMU",
+    "bbox": [-114.85, 31.30, -109.00, 37.05],
+    "coreSubtitle": "BLM/USFS/ASLD State Trust lands, AZGFD GMUs, Wilderness, USFS Trails/MVUM & offline search",
+    "parcelUrls": [
+      "https://gisdata.azland.gov/server/rest/services/ASLD/Arizona_State_Trust_Land_Parcels/FeatureServer/0"
+    ],
+    "publicLandUrls": [
+      { "url": "https://gis.blm.gov/azarcgis/rest/services/lands/BLM_AZ_SMA/MapServer/0", "agency": "AUTO" }
+    ],
+    "gmuUrl": "https://services8.arcgis.com/KyZIQDOsXnGaTxj2/arcgis/rest/services/AZ_Game_and_Fish_Hunt_Units/FeatureServer/0",
+    "accessUrl": null,
+    "bmaUrl": null,
+    "regions": [
+      { "id": "r1", "title": "Region 1 \u2014 Northern & Kaibab", "subtitle": "Flagstaff, Kaibab Plateau, Arizona Strip, Mogollon Rim", "bbox": [-114.10, 34.70, -109.00, 37.05] },
+      { "id": "r2", "title": "Region 2 \u2014 Central & White Mountains", "subtitle": "Payson, Show Low, Prescott, Apache-Sitgreaves NF", "bbox": [-113.50, 33.10, -109.00, 35.20] },
+      { "id": "r3", "title": "Region 3 \u2014 West & Colorado River", "subtitle": "Kingman, Lake Havasu, Yuma, Kofa, Mojave", "bbox": [-114.85, 32.30, -112.40, 36.10] },
+      { "id": "r4", "title": "Region 4 \u2014 Southern & Sky Islands", "subtitle": "Tucson, Sierra Vista, Safford, Coronado NF", "bbox": [-113.20, 31.30, -109.00, 33.60] }
+    ],
+    "seedPlaces": [
+      ["Flagstaff", "Coconino County \u2022 Coconino NF & San Francisco Peaks", "CITY", 35.1983, -111.6513],
+      ["Phoenix", "Maricopa County \u2022 AZ Capital", "CITY", 33.4484, -112.0740],
+      ["Tucson", "Pima County \u2022 Coronado NF & Sky Islands", "CITY", 32.2226, -110.9747],
+      ["Show Low", "Navajo County \u2022 White Mountains", "CITY", 34.2542, -110.0298],
+      ["Payson", "Gila County \u2022 Mogollon Rim", "TOWN", 34.2309, -111.3251]
+    ]
+  },
+  "nv": {
+    "name": "Nevada",
+    "agency": "NDOW",
+    "unitLabel": "Unit",
+    "bbox": [-120.05, 34.95, -114.00, 42.05],
+    "coreSubtitle": "Nevada County Parcels, BLM/USFS Public Lands (85% of NV), NDOW Hunt Units & offline search",
+    "parcelUrls": [
+      "https://arcgis.water.nv.gov/arcgis/rest/services/BaseLayers/County_Parcels_in_Nevada/MapServer/0"
+    ],
+    "publicLandUrls": [],
+    "gmuUrl": "https://services.arcgis.com/RyxlXSfFi87rAosq/arcgis/rest/services/NDOWGameMgmtUnits/FeatureServer/0",
+    "accessUrl": null,
+    "bmaUrl": null,
+    "regions": [
+      { "id": "r1", "title": "Region 1 \u2014 Northwest & Sierra", "subtitle": "Reno, Winnemucca, Sheldon, Santa Rosa, Black Rock", "bbox": [-120.05, 38.60, -116.80, 42.05] },
+      { "id": "r2", "title": "Region 2 \u2014 Northeast & Ruby Mtns", "subtitle": "Elko, Battle Mountain, Jarbidge, Ruby Mountains", "bbox": [-117.20, 39.20, -114.00, 42.05] },
+      { "id": "r3", "title": "Region 3 \u2014 Central & Ely", "subtitle": "Ely, Austin, Tonopah, Schell Creek, Monitor Range", "bbox": [-118.80, 37.30, -114.00, 39.80] },
+      { "id": "r4", "title": "Region 4 \u2014 Southern & Mojave", "subtitle": "Las Vegas, Mesquite, Caliente, Spring Mtns, Desert NWR", "bbox": [-117.20, 34.95, -114.00, 37.90] }
+    ],
+    "seedPlaces": [
+      ["Reno", "Washoe County \u2022 Western Nevada", "CITY", 39.5296, -119.8138],
+      ["Elko", "Elko County \u2022 Ruby Mountains & Jarbidge", "CITY", 40.8324, -115.7631],
+      ["Ely", "White Pine County \u2022 Eastern Nevada", "CITY", 39.2474, -114.8886],
+      ["Winnemucca", "Humboldt County \u2022 Santa Rosa Range", "CITY", 40.9730, -117.7357],
+      ["Las Vegas", "Clark County \u2022 Southern Nevada", "CITY", 36.1699, -115.1398]
+    ]
+  },
+  "sd": {
+    "name": "South Dakota",
+    "agency": "SD GFP",
+    "unitLabel": "Unit",
+    "bbox": [-104.10, 42.45, -96.40, 45.98],
+    "coreSubtitle": "BLM/USFS/Black Hills/Grasslands Public Lands, SD GFP Lands, open parcels & offline search",
+    "parcelUrls": [
+      "https://services.arcgis.com/F7DSX1DSNSiWmOqh/arcgis/rest/services/Western_SD_Parcels_Under_25_Acres_WFL1/FeatureServer/0",
+      "https://gis.siouxfalls.gov/arcgis/rest/services/Data/Property/MapServer/1"
+    ],
+    "publicLandUrls": [
+      { "url": "https://utility.arcgis.com/usrsvcs/servers/6f221cb7662f468f93b078b6cd2b5907/rest/services/Wildlife/GF505WILMALandInventory/MapServer/0", "agency": "SDGFP" }
+    ],
+    "gmuUrl": null,
+    "accessUrl": null,
+    "bmaUrl": null,
+    "regions": [
+      { "id": "r1", "title": "Region 1 \u2014 Black Hills & West River", "subtitle": "Rapid City, Custer, Spearfish, Buffalo Gap, Harding", "bbox": [-104.10, 42.95, -100.30, 45.98] },
+      { "id": "r2", "title": "Region 2 \u2014 Central & Missouri River", "subtitle": "Pierre, Chamberlain, Winner, Mobridge, Oahe", "bbox": [-101.00, 42.70, -98.40, 45.98] },
+      { "id": "r3", "title": "Region 3 \u2014 East River & Glacial Lakes", "subtitle": "Aberdeen, Watertown, Brookings, Sioux Falls", "bbox": [-98.80, 42.45, -96.40, 45.98] }
+    ],
+    "seedPlaces": [
+      ["Rapid City", "Pennington County \u2022 Black Hills", "CITY", 44.0805, -103.2310],
+      ["Pierre", "Hughes County \u2022 SD Capital & Missouri River", "CITY", 44.3683, -100.3510],
+      ["Sioux Falls", "Minnehaha County \u2022 Eastern SD", "CITY", 43.5460, -96.7313],
+      ["Aberdeen", "Brown County \u2022 Northeast Pheasant Country", "CITY", 45.4647, -98.4865],
+      ["Custer", "Custer County \u2022 Black Hills NF", "TOWN", 43.7667, -103.5988]
+    ]
+  },
+  "ia": {
+    "name": "Iowa",
+    "agency": "Iowa DNR",
+    "unitLabel": "Zone",
+    "bbox": [-96.68, 40.35, -90.10, 43.55],
+    "coreSubtitle": "All 99 Iowa counties parcels, Iowa DNR Public Hunting Areas, WMAs & offline search",
+    "parcelUrls": [
+      "https://services3.arcgis.com/kd9gaiUExYqUbnoq/arcgis/rest/services/Iowa_Parcels_2017/FeatureServer/0"
+    ],
+    "publicLandUrls": [
+      { "url": "https://programs.iowadnr.gov/geospatial/rest/services/Recreation/State_Parks/MapServer/9", "agency": "IADNR" },
+      { "url": "https://services.arcgis.com/8lRhdTsQyJpO52F1/arcgis/rest/services/Wildlife_Management_Area_IA_View/FeatureServer/0", "agency": "IADNR" }
+    ],
+    "gmuUrl": null,
+    "accessUrl": "https://programs.iowadnr.gov/geospatial/rest/services/Recreation/State_Parks/MapServer/10",
+    "bmaUrl": null,
+    "regions": [
+      { "id": "r1", "title": "Region 1 \u2014 Northeast & Driftless", "subtitle": "Decorah, Dubuque, Waterloo, Allamakee, Yellow River", "bbox": [-93.50, 41.80, -90.10, 43.55] },
+      { "id": "r2", "title": "Region 2 \u2014 Northwest & Loess Hills", "subtitle": "Sioux City, Spirit Lake, Fort Dodge, Loess Hills", "bbox": [-96.68, 41.70, -93.30, 43.55] },
+      { "id": "r3", "title": "Region 3 \u2014 Southern Whitetail", "subtitle": "Des Moines, Ottumwa, Chariton, Council Bluffs, Stephens SF", "bbox": [-96.10, 40.35, -90.50, 41.95] }
+    ],
+    "seedPlaces": [
+      ["Des Moines", "Polk County \u2022 IA Capital", "CITY", 41.5868, -93.6250],
+      ["Decorah", "Winneshiek County \u2022 Driftless Area", "TOWN", 43.3033, -91.7857],
+      ["Ottumwa", "Wapello County \u2022 Southern Iowa", "CITY", 41.0200, -92.4113],
+      ["Sioux City", "Woodbury County \u2022 Loess Hills", "CITY", 42.4963, -96.4049]
+    ]
+  },
+  "in": {
+    "name": "Indiana",
+    "agency": "Indiana DNR",
+    "unitLabel": "County",
+    "bbox": [-88.15, 37.75, -84.75, 41.80],
+    "coreSubtitle": "All 92 IN counties parcels, IDNR Fish & Wildlife Areas, State Forests, Hoosier NF & search",
+    "parcelUrls": [
+      "https://gisdata.in.gov/server/rest/services/Hosted/Parcel_Boundaries_of_Indiana_Current/FeatureServer/0"
+    ],
+    "publicLandUrls": [
+      { "url": "https://gisdata.in.gov/server/rest/services/Hosted/ManagedLands_DNR_Open/FeatureServer/0", "agency": "INDNR" }
+    ],
+    "gmuUrl": null,
+    "accessUrl": "https://gisdata.in.gov/server/rest/services/Hosted/Fish_Access_RO/FeatureServer/0",
+    "bmaUrl": null,
+    "regions": [
+      { "id": "r1", "title": "Region 1 \u2014 Northern Lakes", "subtitle": "South Bend, Fort Wayne, Kankakee, Pigeon River FWA", "bbox": [-87.60, 40.20, -84.75, 41.80] },
+      { "id": "r2", "title": "Region 2 \u2014 Central Indiana", "subtitle": "Indianapolis, Lafayette, Terre Haute, Atterbury FWA", "bbox": [-87.65, 39.00, -84.75, 40.40] },
+      { "id": "r3", "title": "Region 3 \u2014 Southern Hills & Hoosier NF", "subtitle": "Bloomington, Bedford, Evansville, Hoosier NF, Patoka", "bbox": [-88.15, 37.75, -84.75, 39.20] }
+    ],
+    "seedPlaces": [
+      ["Indianapolis", "Marion County \u2022 IN Capital", "CITY", 39.7684, -86.1581],
+      ["Bloomington", "Monroe County \u2022 Hoosier NF & Morgan-Monroe", "CITY", 39.1653, -86.5264],
+      ["Fort Wayne", "Allen County \u2022 Northeast Indiana", "CITY", 41.0793, -85.1394],
+      ["Evansville", "Vanderburgh County \u2022 Southwest Indiana", "CITY", 37.9716, -87.5711]
+    ]
+  },
+  "oh": {
+    "name": "Ohio",
+    "agency": "ODNR",
+    "unitLabel": "Zone",
+    "bbox": [-84.85, 38.38, -80.48, 42.02],
+    "coreSubtitle": "All 88 OH counties parcels (OGRIP), ODNR Wildlife Areas, State Forests, Wayne NF & search",
+    "parcelUrls": [
+      "https://services2.arcgis.com/MlJ0G8iWUyC7jAmu/ArcGIS/rest/services/OhioStatewidePacels_full_view/FeatureServer/0"
+    ],
+    "publicLandUrls": [
+      { "url": "https://gis.ohiodnr.gov/arcgis/rest/services/OIT_Services/DNR_Lands_Hunting_Status/MapServer/0", "agency": "ODNR" }
+    ],
+    "gmuUrl": null,
+    "accessUrl": "https://gis.ohiodnr.gov/arcgis/rest/services/OIT_Services/DNR_Lands_Hunting_Status/MapServer/0",
+    "bmaUrl": null,
+    "regions": [
+      { "id": "r1", "title": "Region 1 \u2014 Northwest & Lake Erie", "subtitle": "Toledo, Findlay, Sandusky, Killdeer Plains, Maumee SF", "bbox": [-84.85, 40.20, -82.30, 42.02] },
+      { "id": "r2", "title": "Region 2 \u2014 Northeast & Mohican", "subtitle": "Cleveland, Akron, Youngstown, Mohican, Mosquito Creek", "bbox": [-82.60, 40.20, -80.48, 42.02] },
+      { "id": "r3", "title": "Region 3 \u2014 Southeast Appalachian", "subtitle": "Athens, Marietta, Coshocton, Zaleski, Wayne NF, Shawnee", "bbox": [-83.20, 38.38, -80.55, 40.45] },
+      { "id": "r4", "title": "Region 4 \u2014 Southwest & Central", "subtitle": "Columbus, Cincinnati, Dayton, Caesar Creek, Paint Creek", "bbox": [-84.85, 38.55, -82.80, 40.40] }
+    ],
+    "seedPlaces": [
+      ["Columbus", "Franklin County \u2022 OH Capital", "CITY", 39.9612, -82.9988],
+      ["Athens", "Athens County \u2022 Wayne NF & SE Ohio", "CITY", 39.3292, -82.1013],
+      ["Coshocton", "Coshocton County \u2022 Woodbury & East-Central OH", "CITY", 40.2720, -81.8596],
+      ["Toledo", "Lucas County \u2022 Lake Erie Marshes", "CITY", 41.6528, -83.5379]
+    ]
+  },
+  "fl": {
+    "name": "Florida",
+    "agency": "FWC",
+    "unitLabel": "WMA",
+    "bbox": [-87.68, 24.45, -79.95, 31.05],
+    "coreSubtitle": "All 67 FL counties parcels (FDOR), FWC Wildlife Management Areas, National Forests & search",
+    "parcelUrls": [
+      "https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0"
+    ],
+    "publicLandUrls": [
+      { "url": "https://gis.myfwc.com/mapping/rest/services/Open_Data/Wildlife_Management_Areas_Florida/MapServer/1", "agency": "FWC" }
+    ],
+    "gmuUrl": "https://gis.myfwc.com/mapping/rest/services/Open_Data/Wildlife_Management_Areas_Florida/MapServer/1",
+    "accessUrl": "https://gis.myfwc.com/mapping/rest/services/Open_Data/Wildlife_Management_Areas_Florida/MapServer/1",
+    "bmaUrl": null,
+    "regions": [
+      { "id": "r1", "title": "Region 1 \u2014 Panhandle", "subtitle": "Pensacola, Panama City, Tallahassee, Apalachicola NF, Blackwater", "bbox": [-87.68, 29.55, -83.60, 31.05] },
+      { "id": "r2", "title": "Region 2 \u2014 North & Suwannee", "subtitle": "Jacksonville, Gainesville, Lake City, Osceola NF, Big Bend", "bbox": [-84.00, 29.00, -81.00, 31.05] },
+      { "id": "r3", "title": "Region 3 \u2014 Central & Ocala", "subtitle": "Orlando, Tampa, Ocala NF, Green Swamp, Three Lakes", "bbox": [-83.00, 27.15, -80.15, 29.30] },
+      { "id": "r4", "title": "Region 4 \u2014 South & Big Cypress", "subtitle": "Naples, Miami, Fort Myers, Big Cypress, Everglades, Webb", "bbox": [-82.40, 24.45, -79.95, 27.35] }
+    ],
+    "seedPlaces": [
+      ["Tallahassee", "Leon County \u2022 FL Capital & Apalachicola NF", "CITY", 30.4383, -84.2807],
+      ["Ocala", "Marion County \u2022 Ocala National Forest", "CITY", 29.1872, -82.1401],
+      ["Gainesville", "Alachua County \u2022 North Central FL", "CITY", 29.6516, -82.3248],
+      ["Naples", "Collier County \u2022 Big Cypress & Picayune Strand", "CITY", 26.1420, -81.7948]
+    ]
+  },
+  "va": {
+    "name": "Virginia",
+    "agency": "Virginia DWR",
+    "unitLabel": "WMA",
+    "bbox": [-83.70, 36.50, -75.20, 39.50],
+    "coreSubtitle": "All VA localities parcels (VGIN), VDWR Wildlife Management Areas, GW & Jefferson NF & search",
+    "parcelUrls": [
+      "https://vginmaps.vdem.virginia.gov/arcgis/rest/services/VA_Base_Layers/VA_Parcels/FeatureServer/0"
+    ],
+    "publicLandUrls": [
+      { "url": "https://services.dwr.virginia.gov/arcgis/rest/services/HUB_Layers/DWR_WMA_Boundaries/FeatureServer/0", "agency": "VDWR" }
+    ],
+    "gmuUrl": null,
+    "accessUrl": "https://services.dwr.virginia.gov/arcgis/rest/services/HUB_Layers/DWR_WMA_Boundaries/FeatureServer/0",
+    "bmaUrl": null,
+    "regions": [
+      { "id": "r1", "title": "Region 1 \u2014 Southwest & Clinch", "subtitle": "Wytheville, Abingdon, Blacksburg, Jefferson NF, Mount Rogers", "bbox": [-83.70, 36.50, -80.00, 37.80] },
+      { "id": "r2", "title": "Region 2 \u2014 Blue Ridge & Shenandoah", "subtitle": "Staunton, Harrisonburg, Roanoke, George Washington NF", "bbox": [-80.40, 37.10, -77.60, 39.50] },
+      { "id": "r3", "title": "Region 3 \u2014 Piedmont & Tidewater", "subtitle": "Charlottesville, Richmond, Fredericksburg, Eastern Shore, Dismal Swamp", "bbox": [-78.20, 36.50, -75.20, 39.20] }
+    ],
+    "seedPlaces": [
+      ["Richmond", "VA Capital \u2022 Piedmont & James River", "CITY", 37.5407, -77.4360],
+      ["Roanoke", "Roanoke Valley \u2022 Blue Ridge & Jefferson NF", "CITY", 37.2710, -79.9414],
+      ["Staunton", "Augusta County \u2022 Shenandoah Valley & GW NF", "CITY", 38.1496, -79.0717],
+      ["Wytheville", "Wythe County \u2022 Southwest Virginia", "TOWN", 36.9485, -81.0848]
+    ]
+  }
+}
