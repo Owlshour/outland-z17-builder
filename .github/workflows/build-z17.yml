@@ -31,15 +31,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: meta
+        env:
+          INPUT_STATE: ${{ inputs.state }}
+          INPUT_REGIONS: ${{ inputs.regions || 'all' }}
         run: |
-          WANT="${{ inputs.regions || 'all' }}"
-          if [ "$WANT" = "all" ]; then
-            REGS=$(python3 scripts/build_z17.py --state "${{ inputs.state }}" --list-regions)
+          if [ "$INPUT_REGIONS" = "all" ]; then
+            REGS=$(python3 scripts/build_z17.py --state "$INPUT_STATE" --list-regions)
           else
-            REGS=$(python3 -c "import json; print(json.dumps([x.strip().lower() for x in '${WANT}'.split(',') if x.strip()]))")
+            REGS=$(python3 -c 'import json, os; print(json.dumps([x.strip().lower() for x in os.environ["INPUT_REGIONS"].split(",") if x.strip()]))')
           fi
           echo "regions_json=$REGS" >> "$GITHUB_OUTPUT"
-          echo "Planned z17 regions for ${{ inputs.state }}: $REGS"
+          echo "Planned z17 regions for $INPUT_STATE: $REGS"
 
   build-z17:
     needs: [plan]
