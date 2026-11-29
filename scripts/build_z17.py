@@ -518,9 +518,9 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
         "GDAL_HTTP_MULTIPLEX": "YES",
         "GDAL_HTTP_MAX_RETRY": "4",
         "GDAL_HTTP_RETRY_DELAY": "1",
-        "VSI_CACHE": "TRUE",
-        "VSI_CACHE_SIZE": "67108864",
-        "GDAL_CACHEMAX": "256",
+        "VSI_CACHE": True,
+        "VSI_CACHE_SIZE": 67108864,
+        "GDAL_CACHEMAX": 256 * 1024 * 1024,
     }
 
     with tempfile.TemporaryDirectory(prefix=f"z17_{state_code}_{region['id']}_") as td:
