@@ -405,8 +405,8 @@ class ThreadLocalCogCache:
             self._close_entry(old)
 
         tok = self._sas_mgr.get_token(force=force_reopen)
-        vsi_url = f"/vsicurl/{href}?{tok}"
-        src = rasterio.open(vsi_url)
+        signed_url = f"{href}?{tok}"
+        src = rasterio.open(signed_url)
         vrt = WarpedVRT(
             src,
             crs="EPSG:3857",
@@ -513,7 +513,6 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
 
     gdal_env = {
         "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
-        "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.tiff",
         "GDAL_HTTP_MERGE_CONSECUTIVE_RANGES": "YES",
         "GDAL_HTTP_MULTIPLEX": "YES",
         "GDAL_HTTP_MAX_RETRY": "4",
@@ -522,6 +521,11 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
         "VSI_CACHE_SIZE": 67108864,
         "GDAL_CACHEMAX": 256 * 1024 * 1024,
     }
+    for k, v in gdal_env.items():
+        os.environ[k] = "TRUE" if v is True else ("FALSE" if v is False else str(v))
+
+    err_lock = threading.Lock()
+    err_logged = [0]
 
     with tempfile.TemporaryDirectory(prefix=f"z17_{state_code}_{region['id']}_") as td:
         td_path = Path(td)
@@ -578,7 +582,11 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                             fill_value=0,
                         )
                         break
-                    except Exception:
+                    except Exception as exc:
+                        with err_lock:
+                            if err_logged[0] < 12:
+                                err_logged[0] += 1
+                                print(f"  [COG-ERR #{err_logged[0]}] attempt={attempt+1} {cog['id']}: {type(exc).__name__}: {exc}", flush=True)
                         time.sleep(1.0 * (attempt + 1))
                 if arr is None or arr.shape != (3, 2048, 2048):
                     continue
@@ -626,6 +634,8 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                             conn.commit()
                             written += len(batch)
                         done_tiles += sum(len(e[4]) for e in slice_sup)
+                        if done_tiles >= 1500 and written == 0:
+                            raise RuntimeError(f"Fail-fast: 0/{done_tiles} tiles written for {out_name} — check [COG-ERR] logs above")
                         if (i // 16) % 6 == 0 or (i + 16) >= len(super_entries):
                             rate = done_tiles / max(1.0, time.time() - t0)
                             print(
