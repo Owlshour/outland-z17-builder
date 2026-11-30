@@ -14,6 +14,7 @@ Supports all 14 states (id, wy, co, nm, ut, wi, az, nv, sd, ia, in, oh, fl, va):
 """
 import argparse
 import concurrent.futures
+import hashlib
 import io
 import json
 import math
@@ -86,6 +87,17 @@ def remote_object_exists(s3, bucket: str, remote_key: str, min_bytes: int = 1_00
         return None
 
 
+def compute_sha256(path: Path, chunk_size: int = 4 * 1024 * 1024) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def upload_verify_and_cleanup(local_path: Path, bucket: str, remote_key: str):
     from boto3.s3.transfer import TransferConfig
 
@@ -96,11 +108,12 @@ def upload_verify_and_cleanup(local_path: Path, bucket: str, remote_key: str):
         raise RuntimeError("`pmtiles` CLI is required on PATH.")
     subprocess.run([pmtiles_bin, "verify", str(local_path)], check=True)
 
+    sha_hex = compute_sha256(local_path)
     s3 = get_r2_s3_client()
     cfg = TransferConfig(multipart_threshold=32 * 1024 * 1024, multipart_chunksize=32 * 1024 * 1024, max_concurrency=8)
     t0 = time.time()
-    print(f"[UPLOAD] {remote_key} ({local_size:,} bytes) -> r2://{bucket}/{remote_key}", flush=True)
-    s3.upload_file(str(local_path), bucket, remote_key, Config=cfg)
+    print(f"[UPLOAD] {remote_key} ({local_size:,} bytes, sha256={sha_hex[:12]}...) -> r2://{bucket}/{remote_key}", flush=True)
+    s3.upload_file(str(local_path), bucket, remote_key, ExtraArgs={"Metadata": {"sha256": sha_hex}}, Config=cfg)
     head = s3.head_object(Bucket=bucket, Key=remote_key)
     remote_len = int(head["ContentLength"])
     assert remote_len == local_size, f"Remote Content-Length mismatch: {remote_len} != {local_size}"
@@ -564,12 +577,14 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
 
             canvas = np.zeros((2048, 2048, 3), dtype=np.uint8)
             filled = np.zeros((2048, 2048), dtype=bool)
+            had_transient_err = False
 
             for cog in hits[:4]:
                 if filled.all():
                     break
                 href = cog["href"]
                 arr = None
+                last_exc = None
                 for attempt in range(3):
                     try:
                         vrt = cog_cache.get_vrt(href, force_reopen=(attempt > 0))
@@ -579,9 +594,11 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                             inter = win.intersection(full_win)
                         except Exception:
                             arr = None
+                            last_exc = None
                             break
                         if inter.width < 1.0 or inter.height < 1.0:
                             arr = None
+                            last_exc = None
                             break
                         cx0 = max(0, min(2048, int(round((inter.col_off - win.col_off) * 2048.0 / win.width))))
                         cx1 = max(0, min(2048, int(round((inter.col_off + inter.width - win.col_off) * 2048.0 / win.width))))
@@ -589,6 +606,7 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                         cy1 = max(0, min(2048, int(round((inter.row_off + inter.height - win.row_off) * 2048.0 / win.height))))
                         if cx1 <= cx0 or cy1 <= cy0:
                             arr = None
+                            last_exc = None
                             break
                         sub = vrt.read(
                             indexes=[1, 2, 3],
@@ -597,14 +615,23 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                         )
                         arr = np.zeros((3, 2048, 2048), dtype=np.uint8)
                         arr[:, cy0:cy1, cx0:cx1] = sub
+                        last_exc = None
                         break
                     except Exception as exc:
+                        last_exc = exc
                         with err_lock:
                             if err_logged[0] < 12:
                                 err_logged[0] += 1
                                 safe_err = re.sub(r"([?&](?:sig|se|sp|st|skt|ske|sks|skv)=)[^&\s'\"]+", r"\1REDACTED", str(exc))
                                 print(f"  [COG-ERR #{err_logged[0]}] attempt={attempt+1} {cog['id']}: {type(exc).__name__}: {safe_err}", flush=True)
+                        low_msg = str(exc).lower()
+                        if "404" in low_msg or "does not exist" in low_msg or "not found" in low_msg:
+                            break
                         time.sleep(1.0 * (attempt + 1))
+                if last_exc is not None:
+                    low_msg = str(last_exc).lower()
+                    if not ("404" in low_msg or "does not exist" in low_msg or "not found" in low_msg):
+                        had_transient_err = True
                 if arr is None or arr.shape != (3, 2048, 2048):
                     continue
                 rgb = np.transpose(arr, (1, 2, 0))
@@ -615,7 +642,8 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                     filled |= write_mask
 
             if not filled.any():
-                return []
+                n_sub = len(sub_items)
+                return ([], n_sub, 0) if had_transient_err else ([], 0, n_sub)
 
             rows = []
             for z, x, y, tms_y in sub_items:
@@ -628,9 +656,15 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                 buf = io.BytesIO()
                 im.save(buf, format="WEBP", quality=quality, method=2)
                 rows.append((z, x, tms_y, buf.getvalue()))
-            return rows
+            missing = len(sub_items) - len(rows)
+            err_tiles = missing if (missing > 0 and had_transient_err) else 0
+            nodata_tiles = missing if (missing > 0 and not had_transient_err) else 0
+            return (rows, err_tiles, nodata_tiles)
 
+        attempted_cog_tiles = sum(len(e[4]) for e in super_entries)
         written = 0
+        http_errors = 0
+        no_data_404 = len(jobs) - attempted_cog_tiles
         done_tiles = 0
         t0 = time.time()
         workers = max(1, min(threads, 4))
@@ -643,31 +677,36 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                         futs = [ex.submit(render_super, e) for e in slice_sup]
                         batch = []
                         for fut in concurrent.futures.as_completed(futs):
-                            res = fut.result()
-                            if res:
-                                batch.extend(res)
+                            rows, err_cnt, nd_cnt = fut.result()
+                            http_errors += err_cnt
+                            no_data_404 += nd_cnt
+                            if rows:
+                                batch.extend(rows)
                         if batch:
                             cur.executemany("INSERT OR REPLACE INTO tiles VALUES (?,?,?,?)", batch)
                             conn.commit()
                             written += len(batch)
                         done_tiles += sum(len(e[4]) for e in slice_sup)
-                        if done_tiles >= 1500 and written == 0:
-                            raise RuntimeError(f"Fail-fast: 0/{done_tiles} tiles written for {out_name} — check [COG-ERR] logs above")
+                        if done_tiles >= 1500 and written == 0 and http_errors > 0:
+                            raise RuntimeError(f"Fail-fast: 0/{done_tiles} tiles written ({http_errors} transient errors) for {out_name} — check [COG-ERR] logs above")
                         if (i // 16) % 6 == 0 or (i + 16) >= len(super_entries):
                             rate = done_tiles / max(1.0, time.time() - t0)
                             print(
-                                f"  [{out_name}] {done_tiles:,}/{len(jobs):,} "
-                                f"({100.0 * done_tiles / max(1, len(jobs)):.1f}%) | "
-                                f"{written:,} ok | {rate:.1f} t/s",
+                                f"  [{out_name}] {done_tiles:,}/{attempted_cog_tiles:,} "
+                                f"({100.0 * done_tiles / max(1, attempted_cog_tiles):.1f}%) | "
+                                f"{written:,} ok | {http_errors:,} err | {no_data_404:,} nodata | {rate:.1f} t/s",
                                 flush=True,
                             )
             finally:
                 cog_cache.close_all()
 
         conn.close()
-        if written < int(len(jobs) * 0.35):
+        max_allowed_errors = max(25, int(attempted_cog_tiles * 0.05))
+        if written == 0 or http_errors > max_allowed_errors:
             raise RuntimeError(
-                f"Too few tiles fetched for {out_name}: {written}/{len(jobs)} — aborting upload to avoid partial file"
+                f"Aborting {out_name}: written={written:,}/{attempted_cog_tiles:,} attempted COG tiles "
+                f"(total bbox jobs={len(jobs):,}), http_errors={http_errors:,} (limit={max_allowed_errors:,}), "
+                f"no_data_404={no_data_404:,}"
             )
         subprocess.run([pmtiles_bin, "convert", str(mbtiles), str(pmtiles_file)], check=True)
         os.remove(mbtiles)

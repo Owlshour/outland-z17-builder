@@ -39,6 +39,10 @@ jobs:
           INPUT_STATE: ${{ inputs.state }}
           INPUT_REGIONS: ${{ inputs.regions || 'all' }}
         run: |
+          if ! [[ "$INPUT_STATE" =~ ^[a-z]{2}$ ]]; then
+            echo "Invalid state code: $INPUT_STATE" >&2
+            exit 1
+          fi
           if [ "$INPUT_REGIONS" = "all" ]; then
             REGS=$(python3 scripts/build_z17.py --state "$INPUT_STATE" --list-regions)
           else
@@ -77,6 +81,14 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
+          if ! [[ "$INPUT_STATE" =~ ^[a-z]{2}$ ]]; then
+            echo "Invalid state code: $INPUT_STATE" >&2
+            exit 1
+          fi
+          if ! [[ "$INPUT_THREADS" =~ ^[0-9]+$ ]] || [ "$INPUT_THREADS" -lt 1 ] || [ "$INPUT_THREADS" -gt 64 ]; then
+            echo "Invalid threads value: $INPUT_THREADS" >&2
+            exit 1
+          fi
           python3 -u scripts/build_z17.py \
             --state "$INPUT_STATE" \
             --regions "$MATRIX_REGION" \
@@ -85,8 +97,8 @@ jobs:
             --check-r2
 
   publish-manifest:
-    needs: [build-z17]
-    if: always()
+    needs: [plan, build-z17]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

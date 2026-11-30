@@ -10,8 +10,10 @@ Uses rclone if available on PATH (matching existing Montana workflow) or falls b
 to boto3/S3 using R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY (or rclone.conf).
 """
 import argparse
+import concurrent.futures
 import configparser
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -23,7 +25,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-WORKER_BASE = os.environ.get("OUTLAND_WORKER_BASE", "").strip()
+WORKER_BASE = os.environ.get("OUTLAND_WORKER_BASE", "https://packs.outlandmaps.com").strip().rstrip("/")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 STATE_CONFIGS = {
     "mt": {
@@ -42,11 +45,11 @@ STATE_CONFIGS = {
         ],
         "regions": [
             ("r1", "Region 1 \u2014 Northwest", "Kalispell, Flathead, Glacier, Libby, Thompson Falls", [-116.05, 47.00, -112.90, 49.00]),
-            ("r2", "Region 2 \u2014 West-Central", "Missoula, Bitterroot, Blackfoot, Scapegoat, Anaconda", [-115.05, 45.45, -112.20, 47.55]),
-            ("r3", "Region 3 \u2014 Southwest", "Bozeman, Helena, Butte, Dillon, Ennis, Gallatin", [-113.55, 44.35, -110.00, 46.85]),
-            ("r4", "Region 4 \u2014 North-Central", "Great Falls, Rocky Mtn Front, Choteau, Lewistown", [-113.40, 46.50, -108.50, 49.00]),
-            ("r5", "Region 5 \u2014 South-Central", "Billings, Beartooths, Red Lodge, Big Timber, Roundup", [-110.50, 44.95, -107.40, 46.95]),
-            ("r6", "Region 6 \u2014 Northeast", "Havre, Glasgow, Fort Peck, Malta, Hi-Line", [-110.30, 47.20, -104.04, 49.00]),
+            ("r2", "Region 2 \u2014 West-Central", "Missoula, Bitterroot, Blackfoot, Scapegoat, Anaconda", [-115.20, 45.40, -112.20, 47.55]),
+            ("r3", "Region 3 \u2014 Southwest", "Bozeman, Helena, Butte, Dillon, Ennis, Gallatin", [-114.60, 44.35, -110.00, 46.85]),
+            ("r4", "Region 4 \u2014 North-Central", "Great Falls, Rocky Mtn Front, Choteau, Lewistown", [-113.40, 46.50, -108.00, 49.00]),
+            ("r5", "Region 5 \u2014 South-Central", "Billings, Beartooths, Red Lodge, Big Timber, Roundup", [-110.50, 44.95, -107.40, 47.30]),
+            ("r6", "Region 6 \u2014 Northeast", "Havre, Glasgow, Fort Peck, Malta, Hi-Line", [-110.30, 47.10, -104.04, 49.00]),
             ("r7", "Region 7 \u2014 Southeast", "Miles City, Glendive, Broadus, Powder River, Custer NF", [-107.80, 44.95, -104.04, 47.80]),
         ],
     },
@@ -89,7 +92,7 @@ STATE_CONFIGS = {
             "wy_terrain_z0_12.pmtiles",
         ],
         "regions": [
-            ("r1", "Region 1 \u2014 Jackson", "Jackson Hole, Teton, Bridger-Teton, Gros Ventre, Star Valley", [-111.08, 42.75, -109.75, 44.50]),
+            ("r1", "Region 1 \u2014 Jackson", "Yellowstone NP, Jackson Hole, Teton, Bridger-Teton, Gros Ventre, Star Valley", [-111.06, 42.45, -109.78, 45.01]),
             ("r2", "Region 2 \u2014 Cody", "Cody, Shoshone NF, Absaroka, Bighorn Basin, Worland, Thermopolis", [-110.20, 43.45, -107.15, 45.03]),
             ("r3", "Region 3 \u2014 Sheridan", "Sheridan, Bighorn Mountains, Buffalo, Gillette, Devils Tower, Black Hills", [-107.60, 43.45, -104.02, 45.03]),
             ("r4", "Region 4 \u2014 Pinedale", "Pinedale, Wind River Range West, Wyoming Range, Hoback, Big Piney", [-110.95, 42.15, -109.05, 43.45]),
@@ -247,17 +250,111 @@ def list_bucket_objects(bucket: str) -> list[dict]:
     return sorted(items, key=lambda x: x["Name"])
 
 
-def upload_manifest(bucket: str, manifest_path: Path):
-    if shutil.which("rclone"):
-        subprocess.run(["rclone", "copyto", str(manifest_path), f"r2:{bucket}/manifest.json"], check=True)
-        return
-    s3 = load_r2_s3_client()
-    s3.upload_file(
-        str(manifest_path),
-        bucket,
-        "manifest.json",
-        ExtraArgs={"ContentType": "application/json; charset=utf-8"},
+def compute_sha256(path: Path, chunk_size: int = 4 * 1024 * 1024) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def upload_file_to_r2(
+    local_path: Path,
+    bucket: str,
+    remote_key: str,
+    content_type: str | None = None,
+    s3=None,
+) -> str:
+    from boto3.s3.transfer import TransferConfig
+
+    sha_hex = compute_sha256(local_path)
+    extra_args: dict = {"Metadata": {"sha256": sha_hex}}
+    if content_type:
+        extra_args["ContentType"] = content_type
+    client = s3 or load_r2_s3_client()
+    cfg = TransferConfig(
+        multipart_threshold=32 * 1024 * 1024,
+        multipart_chunksize=32 * 1024 * 1024,
+        max_concurrency=8,
     )
+    client.upload_file(
+        str(local_path),
+        bucket,
+        remote_key,
+        ExtraArgs=extra_args,
+        Config=cfg,
+    )
+    return sha_hex
+
+
+def fetch_object_sha256_map(
+    bucket: str,
+    keys: list[str],
+    local_sha_map: dict[str, str] | None = None,
+) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if local_sha_map:
+        for k, v in local_sha_map.items():
+            s = str(v or "").strip().lower()
+            if SHA256_RE.match(s):
+                out[k] = s
+
+    pending = [k for k in keys if k != "manifest.json" and k not in out]
+    if not pending:
+        return out
+
+    try:
+        s3 = load_r2_s3_client()
+    except Exception:
+        return out
+
+    def head_one(key: str):
+        try:
+            head = s3.head_object(Bucket=bucket, Key=key)
+            meta = head.get("Metadata") or {}
+            raw = meta.get("sha256")
+            if raw is None:
+                for mk, mv in meta.items():
+                    if str(mk).lower() == "sha256":
+                        raw = mv
+                        break
+            s = str(raw or "").strip().lower()
+            if SHA256_RE.match(s):
+                return key, s
+        except Exception:
+            pass
+        return key, None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        for k, sha in ex.map(head_one, pending):
+            if sha:
+                out[k] = sha
+    return out
+
+
+def upload_manifest(bucket: str, manifest_path: Path) -> str:
+    sha_hex = compute_sha256(manifest_path)
+    try:
+        return upload_file_to_r2(
+            manifest_path,
+            bucket,
+            "manifest.json",
+            content_type="application/json; charset=utf-8",
+        )
+    except Exception:
+        if shutil.which("rclone"):
+            subprocess.run(
+                [
+                    "rclone", "copyto", str(manifest_path), f"r2:{bucket}/manifest.json",
+                    "--metadata", "--metadata-set", f"sha256={sha_hex}",
+                ],
+                check=True,
+            )
+            return sha_hex
+        raise
 
 
 def get_state_config(state_code: str, repo_root: Path) -> dict:
@@ -290,10 +387,24 @@ def get_state_config(state_code: str, repo_root: Path) -> dict:
     raise KeyError(f"Unknown state code: {state_code}")
 
 
-def build_manifest(state_code: str, items: list[dict], repo_root: Path) -> dict:
+def build_manifest(
+    state_code: str,
+    items: list[dict],
+    repo_root: Path,
+    sha_map: dict[str, str] | None = None,
+) -> dict:
     cfg = get_state_config(state_code, repo_root)
     by_name = {x["Name"]: int(x["Size"]) for x in items}
-    core_files = [{"name": n, "sizeBytes": by_name[n]} for n in cfg["core_files"] if n in by_name]
+    shas = sha_map or {}
+
+    def file_entry(name: str, size_bytes: int) -> dict:
+        entry = {"name": name, "sizeBytes": int(size_bytes)}
+        sha = shas.get(name)
+        if sha:
+            entry["sha256"] = sha
+        return entry
+
+    core_files = [file_entry(n, by_name[n]) for n in cfg["core_files"] if n in by_name]
 
     # Collect regional LiDAR tiles (either z-x-y Mapterhorn grid or per-region id_lidar_r{N}.pmtiles)
     lidar_grid = []
@@ -328,20 +439,20 @@ def build_manifest(state_code: str, items: list[dict], repo_root: Path) -> dict:
     for rid, title, sub, default_bb in cfg["regions"]:
         bb = geo_bboxes.get(rid, default_bb)
         hd = [
-            {"name": x["Name"], "sizeBytes": int(x["Size"])}
+            file_entry(x["Name"], int(x["Size"]))
             for x in items
             if (x["Name"].startswith(f"{state_code}_sat_{rid}_z14_16") or x["Name"] == f"{rid}_sat_hd.pmtiles")
             and x["Name"].endswith(".pmtiles")
         ]
         z17 = [
-            {"name": x["Name"], "sizeBytes": int(x["Size"])}
+            file_entry(x["Name"], int(x["Size"]))
             for x in items
             if x["Name"].startswith(f"{state_code}_sat_{rid}_z17") and x["Name"].endswith(".pmtiles")
         ]
-        ld = [{"name": t["name"], "sizeBytes": t["sizeBytes"]} for t in lidar_grid if overlap(bb, t["bbox"])]
+        ld = [file_entry(t["name"], t["sizeBytes"]) for t in lidar_grid if overlap(bb, t["bbox"])]
         for x in items:
             if x["Name"].startswith(f"{state_code}_lidar_{rid}") and x["Name"].endswith(".pmtiles"):
-                ld.append({"name": x["Name"], "sizeBytes": int(x["Size"])})
+                ld.append(file_entry(x["Name"], int(x["Size"])))
 
         regions.append({
             "id": rid,
@@ -378,11 +489,12 @@ def main():
 
     print(f"1/3 Reading R2 bucket '{bucket}' (state={args.state})...")
     items = list_bucket_objects(bucket)
-    manifest = build_manifest(args.state, items, repo_root)
+    sha_map = fetch_object_sha256_map(bucket, [x["Name"] for x in items])
+    manifest = build_manifest(args.state, items, repo_root, sha_map=sha_map)
 
     gib = 1024.0 ** 3
     core_files = manifest["core"]["files"]
-    print(f"  Version: {manifest['version']}")
+    print(f"  Version: {manifest['version']} (sha256 metadata present on {len(sha_map)}/{len(items)} objects)")
     print(f"  Core: {len(core_files)} files ({sum(x['sizeBytes'] for x in core_files) / gib:.2f} GiB)")
     for r in manifest["regions"]:
         hd_sz = sum(x["sizeBytes"] for x in r["hdFiles"] + r["lidarFiles"]) / gib

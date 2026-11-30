@@ -18,7 +18,7 @@
     "regions": [
       { "id": "r1", "title": "Region 1 \u2014 Northwoods", "subtitle": "Hayward, Rhinelander, Ashland, Chequamegon-Nicolet NF", "bbox": [-92.95, 45.20, -87.60, 47.15] },
       { "id": "r2", "title": "Region 2 \u2014 West & Driftless", "subtitle": "Eau Claire, La Crosse, Viroqua, Buffalo County", "bbox": [-92.95, 43.30, -90.00, 45.35] },
-      { "id": "r3", "title": "Region 3 \u2014 Central & Northeast", "subtitle": "Wausau, Green Bay, Stevens Point, Marinette", "bbox": [-90.20, 43.80, -86.90, 45.80] },
+      { "id": "r3", "title": "Region 3 \u2014 Central & Northeast", "subtitle": "Wausau, Green Bay, Stevens Point, Marinette", "bbox": [-90.20, 43.80, -86.75, 45.80] },
       { "id": "r4", "title": "Region 4 \u2014 Southern & Kettle Moraine", "subtitle": "Madison, Milwaukee, Dodgeville, Janesville", "bbox": [-91.20, 42.45, -87.60, 44.00] }
     ],
     "seedPlaces": [
@@ -47,7 +47,7 @@
     "regions": [
       { "id": "r1", "title": "Region 1 \u2014 Northern & Kaibab", "subtitle": "Flagstaff, Kaibab Plateau, Arizona Strip, Mogollon Rim", "bbox": [-114.10, 34.70, -109.00, 37.05] },
       { "id": "r2", "title": "Region 2 \u2014 Central & White Mountains", "subtitle": "Payson, Show Low, Prescott, Apache-Sitgreaves NF", "bbox": [-113.50, 33.10, -109.00, 35.20] },
-      { "id": "r3", "title": "Region 3 \u2014 West & Colorado River", "subtitle": "Kingman, Lake Havasu, Yuma, Kofa, Mojave", "bbox": [-114.85, 32.30, -112.40, 36.10] },
+      { "id": "r3", "title": "Region 3 \u2014 West & Colorado River", "subtitle": "Kingman, Lake Havasu, Yuma, Kofa, Mojave", "bbox": [-114.85, 31.30, -112.40, 36.10] },
       { "id": "r4", "title": "Region 4 \u2014 Southern & Sky Islands", "subtitle": "Tucson, Sierra Vista, Safford, Coronado NF", "bbox": [-113.20, 31.30, -109.00, 33.60] }
     ],
     "seedPlaces": [
@@ -72,10 +72,10 @@
     "accessUrl": null,
     "bmaUrl": null,
     "regions": [
-      { "id": "r1", "title": "Region 1 \u2014 Northwest & Sierra", "subtitle": "Reno, Winnemucca, Sheldon, Santa Rosa, Black Rock", "bbox": [-120.05, 38.60, -116.80, 42.05] },
+      { "id": "r1", "title": "Region 1 \u2014 Northwest & Sierra", "subtitle": "Reno, Winnemucca, Sheldon, Santa Rosa, Black Rock", "bbox": [-120.05, 38.00, -116.80, 42.05] },
       { "id": "r2", "title": "Region 2 \u2014 Northeast & Ruby Mtns", "subtitle": "Elko, Battle Mountain, Jarbidge, Ruby Mountains", "bbox": [-117.20, 39.20, -114.00, 42.05] },
-      { "id": "r3", "title": "Region 3 \u2014 Central & Ely", "subtitle": "Ely, Austin, Tonopah, Schell Creek, Monitor Range", "bbox": [-118.80, 37.30, -114.00, 39.80] },
-      { "id": "r4", "title": "Region 4 \u2014 Southern & Mojave", "subtitle": "Las Vegas, Mesquite, Caliente, Spring Mtns, Desert NWR", "bbox": [-117.20, 34.95, -114.00, 37.90] }
+      { "id": "r3", "title": "Region 3 \u2014 Central & Ely", "subtitle": "Ely, Austin, Tonopah, Schell Creek, Monitor Range", "bbox": [-119.00, 37.20, -114.00, 39.80] },
+      { "id": "r4", "title": "Region 4 \u2014 Southern & Mojave", "subtitle": "Las Vegas, Mesquite, Caliente, Spring Mtns, Desert NWR", "bbox": [-117.80, 34.95, -114.00, 37.90] }
     ],
     "seedPlaces": [
       ["Reno", "Washoe County \u2022 Western Nevada", "CITY", 39.5296, -119.8138],
@@ -133,7 +133,7 @@
     "regions": [
       { "id": "r1", "title": "Region 1 \u2014 Northeast & Driftless", "subtitle": "Decorah, Dubuque, Waterloo, Allamakee, Yellow River", "bbox": [-93.50, 41.80, -90.10, 43.55] },
       { "id": "r2", "title": "Region 2 \u2014 Northwest & Loess Hills", "subtitle": "Sioux City, Spirit Lake, Fort Dodge, Loess Hills", "bbox": [-96.68, 41.70, -93.30, 43.55] },
-      { "id": "r3", "title": "Region 3 \u2014 Southern Whitetail", "subtitle": "Des Moines, Ottumwa, Chariton, Council Bluffs, Stephens SF", "bbox": [-96.10, 40.35, -90.50, 41.95] }
+      { "id": "r3", "title": "Region 3 \u2014 Southern Whitetail", "subtitle": "Des Moines, Ottumwa, Chariton, Council Bluffs, Stephens SF", "bbox": [-96.10, 40.35, -90.10, 41.95] }
     ],
     "seedPlaces": [
       ["Des Moines", "Polk County \u2022 IA Capital", "CITY", 41.5868, -93.6250],
@@ -206,6 +206,8 @@
     "parcelUrls": [
       "https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0"
     ],
+    "parcelWhere": "LND_SQFOOT >= 21780",
+    "parcelOutFields": "OBJECTID,PARCELNO,OWN_NAME,OWN_ADDR1,PHY_ADDR1,CO_NO,LND_SQFOOT,PUBLIC_LND",
     "publicLandUrls": [
       { "url": "https://gis.myfwc.com/mapping/rest/services/Open_Data/Wildlife_Management_Areas_Florida/MapServer/1", "agency": "FWC" }
     ],
@@ -242,8 +244,8 @@
     "bmaUrl": null,
     "regions": [
       { "id": "r1", "title": "Region 1 \u2014 Southwest & Clinch", "subtitle": "Wytheville, Abingdon, Blacksburg, Jefferson NF, Mount Rogers", "bbox": [-83.70, 36.50, -80.00, 37.80] },
-      { "id": "r2", "title": "Region 2 \u2014 Blue Ridge & Shenandoah", "subtitle": "Staunton, Harrisonburg, Roanoke, George Washington NF", "bbox": [-80.40, 37.10, -77.60, 39.50] },
-      { "id": "r3", "title": "Region 3 \u2014 Piedmont & Tidewater", "subtitle": "Charlottesville, Richmond, Fredericksburg, Eastern Shore, Dismal Swamp", "bbox": [-78.20, 36.50, -75.20, 39.20] }
+      { "id": "r2", "title": "Region 2 \u2014 Blue Ridge & Shenandoah", "subtitle": "Staunton, Harrisonburg, Roanoke, George Washington NF", "bbox": [-80.40, 36.50, -77.30, 39.50] },
+      { "id": "r3", "title": "Region 3 \u2014 Piedmont & Tidewater", "subtitle": "Charlottesville, Richmond, Fredericksburg, Eastern Shore, Dismal Swamp", "bbox": [-78.20, 36.50, -75.20, 39.50] }
     ],
     "seedPlaces": [
       ["Richmond", "VA Capital \u2022 Piedmont & James River", "CITY", 37.5407, -77.4360],
