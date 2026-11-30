@@ -602,7 +602,8 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                         with err_lock:
                             if err_logged[0] < 12:
                                 err_logged[0] += 1
-                                print(f"  [COG-ERR #{err_logged[0]}] attempt={attempt+1} {cog['id']}: {type(exc).__name__}: {exc}", flush=True)
+                                safe_err = re.sub(r"([?&](?:sig|se|sp|st|skt|ske|sks|skv)=)[^&\s'\"]+", r"\1REDACTED", str(exc))
+                                print(f"  [COG-ERR #{err_logged[0]}] attempt={attempt+1} {cog['id']}: {type(exc).__name__}: {safe_err}", flush=True)
                         time.sleep(1.0 * (attempt + 1))
                 if arr is None or arr.shape != (3, 2048, 2048):
                     continue

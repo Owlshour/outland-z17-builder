@@ -23,6 +23,10 @@ permissions:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
+concurrency:
+  group: z17-${{ inputs.state }}-${{ inputs.regions || 'all' }}
+  cancel-in-progress: false
+
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -64,16 +68,19 @@ jobs:
           curl -fsSL "$PMTILES_URL" | sudo tar -xz -C /usr/local/bin pmtiles
           sudo chmod +x /usr/local/bin/pmtiles
           python3 -m pip install --break-system-packages -q boto3 requests pillow shapely rasterio numpy
-      - name: Build & Upload ${{ inputs.state }} ${{ matrix.region }} Ultra-HD (z17)
+      - name: Build & Upload Ultra-HD (z17) Region
         env:
+          INPUT_STATE: ${{ inputs.state }}
+          MATRIX_REGION: ${{ matrix.region }}
+          INPUT_THREADS: ${{ inputs.threads || '4' }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
           python3 -u scripts/build_z17.py \
-            --state "${{ inputs.state }}" \
-            --regions "${{ matrix.region }}" \
-            --threads "${{ inputs.threads || '4' }}" \
+            --state "$INPUT_STATE" \
+            --regions "$MATRIX_REGION" \
+            --threads "$INPUT_THREADS" \
             --max-tiles-per-part 160000 \
             --check-r2
 
@@ -87,7 +94,8 @@ jobs:
       - run: python3 -m pip install --break-system-packages -q boto3
       - name: Update R2 manifest.json with newly uploaded z17 packs
         env:
+          INPUT_STATE: ${{ inputs.state }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-        run: python3 -u tools/deploy_r2.py --state "${{ inputs.state }}" --skip-verify
+        run: python3 -u tools/deploy_r2.py --state "$INPUT_STATE" --skip-verify
