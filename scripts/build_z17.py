@@ -654,7 +654,7 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                     continue
                 im = Image.fromarray(canvas[y0:y0 + 256, x0:x0 + 256], mode="RGB")
                 buf = io.BytesIO()
-                im.save(buf, format="WEBP", quality=quality, method=2)
+                im.save(buf, format="WEBP", quality=quality, method=1)
                 rows.append((z, x, tms_y, buf.getvalue()))
             missing = len(sub_items) - len(rows)
             err_tiles = missing if (missing > 0 and had_transient_err) else 0
@@ -667,13 +667,13 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
         no_data_404 = len(jobs) - attempted_cog_tiles
         done_tiles = 0
         t0 = time.time()
-        workers = max(1, min(threads, 4))
+        workers = max(1, min(threads, 8))
 
         with rasterio.Env(**gdal_env):
             try:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-                    for i in range(0, len(super_entries), 16):
-                        slice_sup = super_entries[i:i + 16]
+                    for i in range(0, len(super_entries), 32):
+                        slice_sup = super_entries[i:i + 32]
                         futs = [ex.submit(render_super, e) for e in slice_sup]
                         batch = []
                         for fut in concurrent.futures.as_completed(futs):
@@ -689,7 +689,7 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
                         done_tiles += sum(len(e[4]) for e in slice_sup)
                         if done_tiles >= 1500 and written == 0 and http_errors > 0:
                             raise RuntimeError(f"Fail-fast: 0/{done_tiles} tiles written ({http_errors} transient errors) for {out_name} — check [COG-ERR] logs above")
-                        if (i // 16) % 6 == 0 or (i + 16) >= len(super_entries):
+                        if (i // 32) % 3 == 0 or (i + 32) >= len(super_entries):
                             rate = done_tiles / max(1.0, time.time() - t0)
                             print(
                                 f"  [{out_name}] {done_tiles:,}/{attempted_cog_tiles:,} "
