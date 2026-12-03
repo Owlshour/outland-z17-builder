@@ -1,0 +1,121 @@
+name: Build Ultra-HD (z17) NAIP Parts (Parallel Fan-Out)
+run-name: "Build z17 Parts (${{ inputs.state }}: ${{ inputs.parts_spec }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      state:
+        description: "2-letter state code"
+        required: true
+        type: choice
+        options: [id, wy, co, nm, ut, wi, az, nv, sd, ia, in, oh, fl, va]
+      parts_spec:
+        description: "Comma-separated region:part_index pairs (e.g. r1:13,r1:14,r3:13)"
+        required: true
+        type: string
+      threads:
+        description: "Concurrent Azure NAIP COG workers per runner (default 8)"
+        required: false
+        default: "8"
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      parts_json: ${{ steps.meta.outputs.parts_json }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        env:
+          INPUT_STATE: ${{ inputs.state }}
+          INPUT_PARTS_SPEC: ${{ inputs.parts_spec }}
+        run: |
+          if ! [[ "$INPUT_STATE" =~ ^[a-z]{2}$ ]]; then
+            echo "Invalid state code: $INPUT_STATE" >&2
+            exit 1
+          fi
+          PARTS_JSON=$(python3 - << 'PYEOF'
+          import json, os, re
+          spec = os.environ["INPUT_PARTS_SPEC"]
+          out = []
+          for tok in [t.strip().lower() for t in spec.split(",") if t.strip()]:
+              m = re.fullmatch(r"(r\d+):(\d+)", tok)
+              if not m:
+                  raise SystemExit(f"Invalid part token: {tok} (expected rN:idx)")
+              out.append({"region": m.group(1), "part_index": int(m.group(2)), "label": f"{m.group(1)}-p{int(m.group(2)):02d}"})
+          if not out or len(out) > 20:
+              raise SystemExit(f"Expected 1..20 parts, got {len(out)}")
+          print(json.dumps(out))
+          PYEOF
+          )
+          echo "parts_json=$PARTS_JSON" >> "$GITHUB_OUTPUT"
+          echo "Planned z17 regions for $INPUT_STATE: $PARTS_JSON"
+
+  build-z17:
+    needs: [plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        item: ${{ fromJson(needs.plan.outputs.parts_json) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free Runner Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/swift || true
+          df -h /
+      - name: Install go-pmtiles & Python deps
+        run: |
+          PMTILES_URL=$(curl -fsSL -H "User-Agent: OutlandZ17Builder/1.0" -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/protomaps/go-pmtiles/releases/latest | grep -Eo 'https://[^"]+Linux_x86_64\.tar\.gz' | head -n 1)
+          curl -fsSL "$PMTILES_URL" | sudo tar -xz -C /usr/local/bin pmtiles
+          sudo chmod +x /usr/local/bin/pmtiles
+          python3 -m pip install --break-system-packages -q boto3 requests pillow shapely rasterio numpy
+      - name: Build & Upload Single Ultra-HD (z17) Part
+        env:
+          INPUT_STATE: ${{ inputs.state }}
+          MATRIX_REGION: ${{ matrix.item.region }}
+          MATRIX_PART_INDEX: ${{ matrix.item.part_index }}
+          INPUT_THREADS: ${{ inputs.threads || '8' }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          if ! [[ "$INPUT_STATE" =~ ^[a-z]{2}$ ]]; then
+            echo "Invalid state code: $INPUT_STATE" >&2
+            exit 1
+          fi
+          if ! [[ "$INPUT_THREADS" =~ ^[0-9]+$ ]] || [ "$INPUT_THREADS" -lt 1 ] || [ "$INPUT_THREADS" -gt 64 ]; then
+            echo "Invalid threads value: $INPUT_THREADS" >&2
+            exit 1
+          fi
+          python3 -u scripts/build_z17.py \
+            --state "$INPUT_STATE" \
+            --regions "$MATRIX_REGION" \
+            --part-index "$MATRIX_PART_INDEX" \
+            --threads "$INPUT_THREADS" \
+            --max-tiles-per-part 160000 \
+            --check-r2
+
+  publish-manifest:
+    needs: [plan, build-z17]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --break-system-packages -q boto3
+      - name: Update R2 manifest.json with newly uploaded z17 packs
+        env:
+          INPUT_STATE: ${{ inputs.state }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: python3 -u tools/deploy_r2.py --state "$INPUT_STATE" --skip-verify

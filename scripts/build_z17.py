@@ -721,6 +721,7 @@ def main():
     ap.add_argument("--quality", type=int, default=74)
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--max-tiles-per-part", type=int, default=160000)
+    ap.add_argument("--part-index", type=int, default=None, help="Build only this 0-based part index within the region")
     ap.add_argument("--check-r2", action="store_true")
     args = ap.parse_args()
 
@@ -744,6 +745,8 @@ def main():
         parts = partition_jobs(jobs, args.max_tiles_per_part)
         print(f"State={st} Region={rid} -> {len(jobs):,} z17 tiles across {len(parts)} part(s)", flush=True)
         for idx, pjobs in enumerate(parts):
+            if args.part_index is not None and idx != args.part_index:
+                continue
             name = f"{st}_sat_{rid}_z17.pmtiles" if len(parts) == 1 else f"{st}_sat_{rid}_z17-part{idx:04d}.pmtiles"
             build_z17_part(st, state_name, bucket, reg, pjobs, name, args.quality, args.threads, args.check_r2)
 
