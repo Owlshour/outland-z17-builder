@@ -14,6 +14,7 @@ Supports all 14 states (id, wy, co, nm, ut, wi, az, nv, sd, ia, in, oh, fl, va):
 """
 import argparse
 import concurrent.futures
+import datetime
 import hashlib
 import io
 import json
@@ -297,10 +298,13 @@ def query_newest_naip_cogs(bbox_ll: list[float]) -> list[dict]:
     session = requests.Session()
     session.headers.update({"User-Agent": "OutlandMaps-Z17Builder/2.0"})
 
+    end_utc = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=365)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
     body = {
         "collections": ["naip"],
         "bbox": search_bbox,
-        "datetime": "2018-01-01T00:00:00Z/2027-01-01T00:00:00Z",
+        "datetime": f"2018-01-01T00:00:00Z/{end_utc}",
         "limit": 1000,
     }
 
@@ -368,8 +372,12 @@ def query_newest_naip_cogs(bbox_ll: list[float]) -> list[dict]:
         url = next_link.get("href")
         if next_link.get("method", "GET").upper() == "POST":
             method = "POST"
-            if isinstance(next_link.get("body"), dict):
-                body = next_link["body"]
+            next_body = next_link.get("body")
+            if isinstance(next_body, dict):
+                if next_link.get("merge"):
+                    body = {**body, **next_body}
+                else:
+                    body = next_body
         else:
             method = "GET"
 

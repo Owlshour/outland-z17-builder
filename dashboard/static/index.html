@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Outland Maps — Final 5 Ultra-HD (z17) Real-Time Download Tracker</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Command Header -->
+    <header class="topbar">
+      <div class="brand-group">
+        <img class="brand-icon" src="/static/favicon.svg" alt="Outland Maps">
+        <div>
+          <div class="brand-title">OUTLAND MAPS <span class="brand-sep">//</span> FINAL 5 Z17 DOWNLOAD COMMAND</div>
+          <div class="brand-sub">
+            <span class="mono-pill">r2://outland-{nv,sd,ia,oh,va}-packs</span>
+            <span class="sub-dot">•</span>
+            <span>Read-Only Telemetry</span>
+            <span class="sub-dot">•</span>
+            <span id="last-sync-text">Connecting to live stream...</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="source-pills">
+          <span class="src-pill" id="pill-r2"><span class="dot"></span>R2</span>
+          <span class="src-pill" id="pill-gh"><span class="dot"></span>GitHub Runners</span>
+          <span class="src-pill ok" id="pill-fleet"><span class="dot"></span><span id="pill-fleet-text">10/15 Done</span></span>
+        </div>
+        <div class="sse-badge connecting" id="sse-badge">
+          <span class="pulse-dot"></span>
+          <span id="sse-label">CONNECTING</span>
+        </div>
+        <a class="btn-link-nav" href="http://127.0.0.1:8787" target="_blank" rel="noopener" title="Open 35-State Pipeline Tracker">
+          35-State ↗
+        </a>
+        <button class="btn-refresh" id="btn-refresh" type="button" title="Trigger immediate R2 + GitHub poll">
+          ↻ Refresh
+        </button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- 6-Card Hero Telemetry Grid -->
+      <section class="hero-grid" aria-label="Overall Final-5 z17 Telemetry">
+        <!-- Card 1: Overall Final-5 Progress -->
+        <article class="card hero-card">
+          <div class="card-head">
+            <span class="eyebrow">FINAL 5 STATES ULTRA-HD (Z17)</span>
+            <span class="badge-violet mono" id="hero-parts-badge">0.0% parts</span>
+          </div>
+          <div class="hero-overall-numbers">
+            <div class="big-stat mono" id="hero-live-gib">0.00 <span class="unit">GiB</span></div>
+            <div class="target-stat mono" id="hero-est-gib">/ ~180 GiB est (<span id="hero-parts-frac">0/159 parts</span>)</div>
+          </div>
+          <div class="progress-track lg">
+            <div class="progress-fill grad-master active-sheen" id="hero-progress-bar" style="width: 0%;"></div>
+          </div>
+          <div class="hero-overall-foot">
+            <span id="hero-delta-15m" class="muted mono">Last 15m: —</span>
+            <span id="hero-delta-60m" class="muted mono">Last 1h: —</span>
+          </div>
+        </article>
+
+        <!-- Card 2: Live Upload Speed + 60m Sparkline -->
+        <article class="card hero-card">
+          <div class="card-head">
+            <span class="eyebrow">LIVE R2 ARRIVAL SPEED</span>
+            <span class="muted mono" id="hero-gib-hr">0.0 GiB/hr</span>
+          </div>
+          <div class="speed-row">
+            <div class="big-stat mono" id="hero-mb-s">0.00 <span class="unit">MB/s</span></div>
+            <div class="sparkline-wrap" title="Last 60 minutes R2 part arrival speed">
+              <svg id="sparkline-svg" viewBox="0 0 180 46" preserveAspectRatio="none"></svg>
+            </div>
+          </div>
+          <div class="muted small mono" id="hero-speed-sub">0.0 parts/hr • 0 parts in last 1h</div>
+        </article>
+
+        <!-- Card 3: Verified Parts & Regions -->
+        <article class="card hero-card">
+          <div class="card-head">
+            <span class="eyebrow">VERIFIED Z17 PARTS</span>
+            <span class="pill-ok mono" id="hero-parts-15m">+0 (15m)</span>
+          </div>
+          <div class="big-stat mono" id="hero-parts-count">0 <span class="unit">/ 159</span></div>
+          <div class="muted small mono" id="hero-parts-sub">Remaining: 159 parts • 0/17 regions 100%</div>
+        </article>
+
+        <!-- Card 4: Live ETA -->
+        <article class="card hero-card">
+          <div class="card-head">
+            <span class="eyebrow">ESTIMATED TIME REMAINING</span>
+            <span class="muted mono" id="hero-eta-basis">measuring</span>
+          </div>
+          <div class="big-stat mono" id="hero-eta">—</div>
+          <div class="muted small mono" id="hero-eta-sub">0 active z17 runners (0 queued)</div>
+        </article>
+
+        <!-- Card 5: 20-Slot Runner Headroom -->
+        <article class="card hero-card">
+          <div class="card-head">
+            <span class="eyebrow">GITHUB ACTIONS RUNNER SLOTS</span>
+            <span class="pill-isolated" id="isolation-pill">QUEUED=0 ✓</span>
+          </div>
+          <div class="slot-meter" id="slot-meter" aria-label="20 GitHub Actions runner slots"></div>
+          <div class="slot-legend mono">
+            <span><i class="swatch sw-z17"></i>Z17 (5-St): <strong id="slots-z17">0</strong></span>
+            <span><i class="swatch sw-35"></i>35-State: <strong id="slots-35">0</strong></span>
+            <span><i class="swatch sw-free"></i>Free: <strong id="slots-free">20</strong>/20</span>
+          </div>
+        </article>
+
+        <!-- Card 6: Full 15-State Fleet Rollup -->
+        <article class="card hero-card">
+          <div class="card-head">
+            <span class="eyebrow">15-STATE Z17 FLEET TOTAL</span>
+            <span class="pill-ok mono" id="fleet-states-pill">10/15 DONE</span>
+          </div>
+          <div class="fleet-stat-row">
+            <span class="big-stat-sm mono" id="fleet-gib">0.0 GiB</span>
+            <span class="muted mono small" id="fleet-pct">66.7%</span>
+          </div>
+          <div class="progress-track md" style="margin: 6px 0;">
+            <div class="progress-fill fill-emerald" id="fleet-bar" style="width: 66.7%;"></div>
+          </div>
+          <div class="muted small mono" id="fleet-sub">10 states 100% live + final 5 in flight</div>
+        </article>
+      </section>
+
+      <!-- Final 5 States Progress Showcase -->
+      <section class="section-block" aria-label="Final 5 Ultra-HD States">
+        <div class="section-head">
+          <div class="section-title-group">
+            <h2>Final 5 Ultra-HD (z17) Downloads</h2>
+            <span class="muted small">Click any state card to inspect region part chips (p00–p14) &amp; live R2 files</span>
+          </div>
+          <button class="btn-ghost" id="btn-toggle-completed10" type="button">Show 10 Completed States ✓ ▾</button>
+        </div>
+
+        <div class="five-states-grid" id="five-states-grid"></div>
+
+        <!-- Collapsible 10 Completed States Summary -->
+        <div class="card completed-drawer hidden" id="completed-drawer">
+          <div class="card-head">
+            <span class="eyebrow">10 COMPLETED ULTRA-HD (Z17) STATES — 100% LIVE ON CLOUDFLARE R2</span>
+            <span class="mono small muted" id="completed10-summary">10 states</span>
+          </div>
+          <div class="completed-10-grid" id="completed-10-grid"></div>
+        </div>
+      </section>
+
+      <!-- Split Operational Feed: Active Runners + Live R2 Arrivals -->
+      <section class="split-section" aria-label="Active Runners and Live Arrivals">
+        <article class="card">
+          <div class="panel-head">
+            <div class="panel-title-group">
+              <h2>Active z17 Downloads Now</h2>
+              <span class="count-pill live" id="active-runners-count">0 active</span>
+            </div>
+            <div class="tab-pills" role="tablist">
+              <button class="tab-pill active" data-runner-tab="active" type="button">Live Runners</button>
+              <button class="tab-pill" data-runner-tab="recent" type="button">Recent Completed</button>
+              <button class="tab-pill" data-runner-tab="matrix" type="button">Region Matrix (17)</button>
+            </div>
+          </div>
+
+          <div id="runners-tab-active" class="runner-list"></div>
+          <div id="runners-tab-recent" class="runner-list hidden"></div>
+          <div id="runners-tab-matrix" class="matrix-wrap hidden"></div>
+        </article>
+
+        <article class="card">
+          <div class="panel-head">
+            <div class="panel-title-group">
+              <h2>Live R2 Arrivals</h2>
+              <span class="count-pill" id="arrivals-count">Newest 30</span>
+            </div>
+            <span class="muted small mono">Verified in R2</span>
+          </div>
+          <div class="arrivals-list" id="arrivals-list"></div>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <!-- Slide-Over State & Part Inspector Drawer -->
+  <div class="drawer-backdrop hidden" id="drawer-backdrop"></div>
+  <aside class="state-drawer hidden" id="state-drawer" aria-label="State Inspector">
+    <div class="drawer-header">
+      <div>
+        <div class="drawer-title-row">
+          <span class="state-badge lg" id="drawer-postal">--</span>
+          <h3 id="drawer-name">State</h3>
+          <span class="cohort-pill" id="drawer-bucket">—</span>
+        </div>
+        <div class="muted small mono" id="drawer-subtitle">—</div>
+      </div>
+      <button class="btn-close" id="btn-close-drawer" type="button" aria-label="Close inspector">✕</button>
+    </div>
+
+    <div class="drawer-body" id="drawer-body">
+      <div class="empty-state">Loading live R2 inventory...</div>
+    </div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

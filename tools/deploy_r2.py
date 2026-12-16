@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
 Multi-state Cloudflare R2 manifest generator and publisher for Outland MT & Outland ID.
 
@@ -27,6 +27,7 @@ from pathlib import Path
 
 WORKER_BASE = os.environ.get("OUTLAND_WORKER_BASE", "https://packs.outlandmaps.com").strip().rstrip("/")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+PRESERVED_MANIFEST_SECTIONS = ("trailsRec", "prospect", "refreshOffer")
 
 STATE_CONFIGS = {
     "mt": {
@@ -201,7 +202,7 @@ def load_r2_s3_client():
             Path.home() / ".config" / "rclone" / "rclone.conf",
         ]:
             if cand.exists():
-                cp = configparser.ConfigParser()
+                cp = configparser.ConfigParser(interpolation=None)
                 cp.read(cand, encoding="utf-8")
                 for sec in cp.sections():
                     ep = cp.get(sec, "endpoint", fallback="").strip()
@@ -335,6 +336,32 @@ def fetch_object_sha256_map(
     return out
 
 
+def fetch_existing_manifest(bucket: str) -> dict | None:
+    """Load existing live manifest.json from R2 so non-regenerated sections (trailsRec, prospect, refreshOffer) are preserved."""
+    try:
+        s3 = load_r2_s3_client()
+        resp = s3.get_object(Bucket=bucket, Key="manifest.json")
+        raw = resp["Body"].read().decode("utf-8-sig")
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+        if code in ("NoSuchKey", "404", "NotFound"):
+            return None
+        if shutil.which("rclone"):
+            proc = subprocess.run(
+                ["rclone", "cat", f"r2:{bucket}/manifest.json"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout.lstrip("\ufeff"))
+                return data if isinstance(data, dict) else None
+            err_low = (proc.stderr or "").lower()
+            if "not found" in err_low or "object not found" in err_low:
+                return None
+        raise
+
+
 def upload_manifest(bucket: str, manifest_path: Path) -> str:
     sha_hex = compute_sha256(manifest_path)
     try:
@@ -392,6 +419,7 @@ def build_manifest(
     items: list[dict],
     repo_root: Path,
     sha_map: dict[str, str] | None = None,
+    existing_manifest: dict | None = None,
 ) -> dict:
     cfg = get_state_config(state_code, repo_root)
     by_name = {x["Name"]: int(x["Size"]) for x in items}
@@ -441,7 +469,11 @@ def build_manifest(
         hd = [
             file_entry(x["Name"], int(x["Size"]))
             for x in items
-            if (x["Name"].startswith(f"{state_code}_sat_{rid}_z14_16") or x["Name"] == f"{rid}_sat_hd.pmtiles")
+            if (
+                x["Name"].startswith(f"{state_code}_sat_{rid}_z14_16")
+                or x["Name"].startswith(f"{state_code}_sat_{rid}_z14_15")
+                or x["Name"] == f"{rid}_sat_hd.pmtiles"
+            )
             and x["Name"].endswith(".pmtiles")
         ]
         z17 = [
@@ -464,7 +496,7 @@ def build_manifest(
             "ultraZ17Files": z17,
         })
 
-    return {
+    manifest = {
         "version": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d-%H%M"),
         "core": {
             "id": "core",
@@ -474,6 +506,11 @@ def build_manifest(
         },
         "regions": regions,
     }
+    if isinstance(existing_manifest, dict):
+        for section_key in PRESERVED_MANIFEST_SECTIONS:
+            if section_key in existing_manifest and existing_manifest[section_key] is not None:
+                manifest[section_key] = existing_manifest[section_key]
+    return manifest
 
 
 def main():
@@ -489,12 +526,24 @@ def main():
 
     print(f"1/3 Reading R2 bucket '{bucket}' (state={args.state})...")
     items = list_bucket_objects(bucket)
+    existing_manifest = None
+    if any(x["Name"] == "manifest.json" for x in items):
+        existing_manifest = fetch_existing_manifest(bucket)
     sha_map = fetch_object_sha256_map(bucket, [x["Name"] for x in items])
-    manifest = build_manifest(args.state, items, repo_root, sha_map=sha_map)
+    manifest = build_manifest(
+        args.state,
+        items,
+        repo_root,
+        sha_map=sha_map,
+        existing_manifest=existing_manifest,
+    )
 
     gib = 1024.0 ** 3
     core_files = manifest["core"]["files"]
+    preserved = [k for k in PRESERVED_MANIFEST_SECTIONS if k in manifest]
     print(f"  Version: {manifest['version']} (sha256 metadata present on {len(sha_map)}/{len(items)} objects)")
+    if preserved:
+        print(f"  Preserved sections from live manifest.json: {', '.join(preserved)}")
     print(f"  Core: {len(core_files)} files ({sum(x['sizeBytes'] for x in core_files) / gib:.2f} GiB)")
     for r in manifest["regions"]:
         hd_sz = sum(x["sizeBytes"] for x in r["hdFiles"] + r["lidarFiles"]) / gib
