@@ -15,6 +15,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -140,6 +141,33 @@ def probe_health(host: str = "127.0.0.1", port: int = 8788, timeout: float = 2.5
     return None
 
 
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    fh = None
+    try:
+        fh = os.fdopen(fd, "w", encoding="utf-8")
+        with fh:
+            fh.write(json.dumps(payload, indent=2) + "\n")
+            fh.flush()
+        os.replace(tmp_path, path)
+    except Exception:
+        if fh is None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def _write_watchdog_state(
     *,
     host: str,
@@ -150,7 +178,6 @@ def _write_watchdog_state(
     started_at_utc: str,
 ) -> None:
     try:
-        WATCHDOG_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "watchdog_pid": os.getpid(),
             "server_pid": server_pid,
@@ -160,7 +187,7 @@ def _write_watchdog_state(
             "started_at_utc": started_at_utc,
             "updated_at_utc": _utc_now_iso(),
         }
-        WATCHDOG_STATE_FILE.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_json(WATCHDOG_STATE_FILE, payload)
     except Exception:
         pass
 

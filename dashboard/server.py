@@ -38,8 +38,54 @@ RUNS_DIR = ROOT / "runs"
 SERVER_PID_FILE = RUNS_DIR / "z17_gui_server.pid"
 SERVER_LOG_FILE = RUNS_DIR / "z17_gui_server.log"
 
-_ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost"})
+_ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_LOOPBACK_HOST_RE = re.compile(
+    r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?\Z",
+    re.IGNORECASE,
+)
 _STATE_ROUTE_RE = re.compile(r"^/api/state/([a-zA-Z]{2})$")
+
+
+def _parse_loopback_host(host_header: str | None) -> tuple[str, int | None] | None:
+    """Return (normalized_host, port_or_None) if host_header is a valid loopback Host, else None."""
+    if not host_header or "\r" in host_header or "\n" in host_header:
+        return None
+    raw = host_header.strip(" \t")
+    m = _LOOPBACK_HOST_RE.match(raw)
+    if not m:
+        return None
+    port_str = m.group(1)
+    port: int | None = None
+    if port_str is not None:
+        port = int(port_str)
+        if port < 1 or port > 65535:
+            return None
+        host_part = raw[: -(len(port_str) + 1)]
+    else:
+        host_part = raw
+    return host_part.lower(), port
+
+
+def _is_valid_same_origin(origin_header: str | None, expected_host: tuple[str, int | None]) -> bool:
+    """Validate that an HTTP Origin header is a loopback origin matching expected_host."""
+    if not origin_header or "\r" in origin_header or "\n" in origin_header:
+        return False
+    raw = origin_header.strip(" \t")
+    if not raw or raw.lower() == "null":
+        return False
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme.lower() != "http":
+        return False
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    origin_host = _parse_loopback_host(parsed.netloc)
+    if origin_host is None:
+        return False
+    norm_origin = (origin_host[0], 80 if origin_host[1] is None else origin_host[1])
+    norm_expected = (expected_host[0], 80 if expected_host[1] is None else expected_host[1])
+    return norm_origin == norm_expected
 
 
 def _configure_logging() -> logging.Logger:
@@ -152,7 +198,25 @@ class Z17RequestHandler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             return
 
+    def _validate_loopback_host(self) -> tuple[str, int | None] | None:
+        parsed_host = _parse_loopback_host(self.headers.get("Host"))
+        if parsed_host is None:
+            self._send_json(403, {"error": "Forbidden: invalid or non-loopback Host header"})
+            return None
+        return parsed_host
+
+    def _validate_same_origin(self, req_host: tuple[str, int | None]) -> bool:
+        if "Origin" not in self.headers:
+            return True
+        if not _is_valid_same_origin(self.headers.get("Origin"), req_host):
+            self._send_json(403, {"error": "Forbidden: cross-origin request rejected"})
+            return False
+        return True
+
     def do_GET(self) -> None:  # noqa: N802
+        if self._validate_loopback_host() is None:
+            return
+
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
 
@@ -195,6 +259,12 @@ class Z17RequestHandler(http.server.BaseHTTPRequestHandler):
         self._send_json(404, {"error": "Endpoint not found"})
 
     def do_POST(self) -> None:  # noqa: N802
+        req_host = self._validate_loopback_host()
+        if req_host is None:
+            return
+        if not self._validate_same_origin(req_host):
+            return
+
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/refresh":
             raw_cl = self.headers.get("Content-Length")

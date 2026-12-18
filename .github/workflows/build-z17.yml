@@ -24,7 +24,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 concurrency:
-  group: z17-${{ inputs.state }}-${{ inputs.regions || 'all' }}
+  group: z17-${{ inputs.state }}
   cancel-in-progress: false
 
 jobs:
@@ -68,7 +68,13 @@ jobs:
           df -h /
       - name: Install go-pmtiles & Python deps
         run: |
-          PMTILES_URL=$(curl -fsSL -H "User-Agent: OutlandZ17Builder/1.0" -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/protomaps/go-pmtiles/releases/latest | grep -Eo 'https://[^"]+Linux_x86_64\.tar\.gz' | head -n 1)
+          set -euo pipefail
+          RELEASE_JSON=$(curl -fsSL -H "User-Agent: OutlandZ17Builder/1.0" -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/protomaps/go-pmtiles/releases/latest)
+          PMTILES_URL=$(printf '%s\n' "$RELEASE_JSON" | grep -Eo 'https://[^"]+Linux_x86_64\.tar\.gz' | head -n 1 || true)
+          if [ -z "$PMTILES_URL" ]; then
+            echo "Failed to resolve go-pmtiles Linux_x86_64 release URL" >&2
+            exit 1
+          fi
           curl -fsSL "$PMTILES_URL" | sudo tar -xz -C /usr/local/bin pmtiles
           sudo chmod +x /usr/local/bin/pmtiles
           python3 -m pip install --break-system-packages -q boto3 requests pillow shapely rasterio numpy

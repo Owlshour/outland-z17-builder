@@ -12,6 +12,7 @@ to boto3/S3 using R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY (or rc
 import argparse
 import concurrent.futures
 import configparser
+import copy
 import datetime
 import hashlib
 import json
@@ -21,6 +22,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -226,8 +228,8 @@ def load_r2_s3_client():
     )
 
 
-def list_bucket_objects(bucket: str) -> list[dict]:
-    if shutil.which("rclone"):
+def list_bucket_objects(bucket: str, s3=None) -> list[dict]:
+    if s3 is None and shutil.which("rclone"):
         raw = subprocess.run(
             ["rclone", "lsjson", f"r2:{bucket}", "--files-only"],
             capture_output=True, text=True, check=True,
@@ -235,14 +237,14 @@ def list_bucket_objects(bucket: str) -> list[dict]:
         items = json.loads(raw)
         return sorted([{"Name": x["Name"], "Size": int(x["Size"])} for x in items], key=lambda x: x["Name"])
 
-    s3 = load_r2_s3_client()
+    client = s3 or load_r2_s3_client()
     items = []
     token = None
     while True:
         kw = {"Bucket": bucket}
         if token:
             kw["ContinuationToken"] = token
-        resp = s3.list_objects_v2(**kw)
+        resp = client.list_objects_v2(**kw)
         for obj in resp.get("Contents") or []:
             items.append({"Name": obj["Key"], "Size": int(obj["Size"])})
         if not resp.get("IsTruncated"):
@@ -291,10 +293,52 @@ def upload_file_to_r2(
     return sha_hex
 
 
+def extract_existing_sha256_map(existing_manifest: dict | None) -> dict[tuple[str, int], str]:
+    """Extract verified (name, sizeBytes) -> sha256 mappings from all sections of an existing manifest.
+
+    Walks core.files, regions[].{hdFiles,lidarFiles,ultraZ17Files}, trailsRec.files,
+    prospect.files, and any nested file entries.
+    """
+    out: dict[tuple[str, int], str] = {}
+    if not isinstance(existing_manifest, dict):
+        return out
+
+    def _walk(node) -> None:
+        if isinstance(node, dict):
+            name = node.get("name")
+            size = node.get("sizeBytes")
+            sha = node.get("sha256")
+            if (
+                isinstance(name, str)
+                and name
+                and isinstance(size, int)
+                and not isinstance(size, bool)
+                and isinstance(sha, str)
+            ):
+                s = sha.strip().lower()
+                if SHA256_RE.match(s):
+                    out[(name, size)] = s
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    _walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                if isinstance(item, (dict, list)):
+                    _walk(item)
+
+    _walk(existing_manifest)
+    return out
+
+
 def fetch_object_sha256_map(
     bucket: str,
     keys: list[str],
     local_sha_map: dict[str, str] | None = None,
+    *,
+    existing_manifest: dict | None = None,
+    size_by_name: dict[str, int] | None = None,
+    s3=None,
+    strict: bool = False,
 ) -> dict[str, str]:
     out: dict[str, str] = {}
     if local_sha_map:
@@ -303,18 +347,29 @@ def fetch_object_sha256_map(
             if SHA256_RE.match(s):
                 out[k] = s
 
+    if existing_manifest and size_by_name:
+        existing_pairs = extract_existing_sha256_map(existing_manifest)
+        for k in keys:
+            if k == "manifest.json" or k in out or k not in size_by_name:
+                continue
+            prev_sha = existing_pairs.get((k, int(size_by_name[k])))
+            if prev_sha:
+                out[k] = prev_sha
+
     pending = [k for k in keys if k != "manifest.json" and k not in out]
     if not pending:
         return out
 
     try:
-        s3 = load_r2_s3_client()
-    except Exception:
-        return out
+        client = s3 or load_r2_s3_client()
+    except Exception as exc:
+        raise RuntimeError(
+            f"Failed to initialize R2 S3 client to verify sha256 metadata for {len(pending)} object(s) in '{bucket}': {exc}"
+        ) from exc
 
     def head_one(key: str):
         try:
-            head = s3.head_object(Bucket=bucket, Key=key)
+            head = client.head_object(Bucket=bucket, Key=key)
             meta = head.get("Metadata") or {}
             raw = meta.get("sha256")
             if raw is None:
@@ -324,55 +379,101 @@ def fetch_object_sha256_map(
                         break
             s = str(raw or "").strip().lower()
             if SHA256_RE.match(s):
-                return key, s
-        except Exception:
-            pass
-        return key, None
+                return key, s, None
+            return key, None, None
+        except Exception as exc:
+            return key, None, exc
 
+    errors: list[tuple[str, Exception]] = []
+    missing: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-        for k, sha in ex.map(head_one, pending):
-            if sha:
+        for k, sha, exc in ex.map(head_one, pending):
+            if exc is not None:
+                errors.append((k, exc))
+            elif sha:
                 out[k] = sha
+            else:
+                missing.append(k)
+
+    if errors:
+        sample = ", ".join(f"{k} ({type(e).__name__}: {e})" for k, e in errors[:5])
+        raise RuntimeError(
+            f"head_object failed for {len(errors)}/{len(pending)} object(s) in '{bucket}': {sample}"
+        ) from errors[0][1]
+
+    if strict and missing:
+        raise RuntimeError(
+            f"Missing verified sha256 metadata on R2 for {len(missing)} object(s) in '{bucket}': {', '.join(missing[:10])}"
+        )
     return out
 
 
-def fetch_existing_manifest(bucket: str) -> dict | None:
-    """Load existing live manifest.json from R2 so non-regenerated sections (trailsRec, prospect, refreshOffer) are preserved."""
+def _is_precondition_failed(exc: Exception) -> bool:
+    resp = getattr(exc, "response", None)
+    if isinstance(resp, dict):
+        err = resp.get("Error") or {}
+        code = str(err.get("Code") or "")
+        status = (resp.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+        if code in ("PreconditionFailed", "412") or status == 412:
+            return True
+    msg = str(exc)
+    return "PreconditionFailed" in msg or "(412)" in msg or "status code: 412" in msg.lower()
+
+
+def fetch_existing_manifest_with_etag(bucket: str, s3=None) -> tuple[dict | None, str | None]:
+    """Load existing live manifest.json and its ETag from R2."""
     try:
-        s3 = load_r2_s3_client()
-        resp = s3.get_object(Bucket=bucket, Key="manifest.json")
-        raw = resp["Body"].read().decode("utf-8-sig")
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else None
-    except Exception as exc:
-        code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
-        if code in ("NoSuchKey", "404", "NotFound"):
-            return None
-        if shutil.which("rclone"):
+        client = s3 or load_r2_s3_client()
+    except Exception:
+        if s3 is None and shutil.which("rclone"):
             proc = subprocess.run(
                 ["rclone", "cat", f"r2:{bucket}/manifest.json"],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 data = json.loads(proc.stdout.lstrip("\ufeff"))
-                return data if isinstance(data, dict) else None
+                return (data if isinstance(data, dict) else None), None
             err_low = (proc.stderr or "").lower()
             if "not found" in err_low or "object not found" in err_low:
-                return None
+                return None, None
+        raise
+
+    try:
+        resp = client.get_object(Bucket=bucket, Key="manifest.json")
+        raw = resp["Body"].read().decode("utf-8-sig")
+        data = json.loads(raw)
+        etag = str(resp.get("ETag") or "").strip() or None
+        return (data if isinstance(data, dict) else None), etag
+    except Exception as exc:
+        resp_dict = getattr(exc, "response", None)
+        code = str(resp_dict.get("Error", {}).get("Code", "")) if isinstance(resp_dict, dict) else ""
+        status = resp_dict.get("ResponseMetadata", {}).get("HTTPStatusCode") if isinstance(resp_dict, dict) else None
+        if code in ("NoSuchKey", "404", "NotFound") or status == 404:
+            return None, None
         raise
 
 
-def upload_manifest(bucket: str, manifest_path: Path) -> str:
-    sha_hex = compute_sha256(manifest_path)
+def fetch_existing_manifest(bucket: str, s3=None) -> dict | None:
+    """Load existing live manifest.json from R2 so non-regenerated sections (trailsRec, prospect, refreshOffer) are preserved."""
+    data, _ = fetch_existing_manifest_with_etag(bucket, s3=s3)
+    return data
+
+
+def upload_manifest(
+    bucket: str,
+    manifest_path: Path,
+    *,
+    if_match: str | None = None,
+    s3=None,
+) -> str:
+    manifest_bytes = manifest_path.read_bytes()
+    sha_hex = hashlib.sha256(manifest_bytes).hexdigest()
+    etag = if_match.strip() if isinstance(if_match, str) and if_match.strip() else None
+
     try:
-        return upload_file_to_r2(
-            manifest_path,
-            bucket,
-            "manifest.json",
-            content_type="application/json; charset=utf-8",
-        )
+        client = s3 or load_r2_s3_client()
     except Exception:
-        if shutil.which("rclone"):
+        if s3 is None and etag is None and shutil.which("rclone"):
             subprocess.run(
                 [
                     "rclone", "copyto", str(manifest_path), f"r2:{bucket}/manifest.json",
@@ -382,6 +483,18 @@ def upload_manifest(bucket: str, manifest_path: Path) -> str:
             )
             return sha_hex
         raise
+
+    put_kwargs: dict = {
+        "Bucket": bucket,
+        "Key": "manifest.json",
+        "Body": manifest_bytes,
+        "ContentType": "application/json; charset=utf-8",
+        "Metadata": {"sha256": sha_hex},
+    }
+    if etag:
+        put_kwargs["IfMatch"] = etag
+    client.put_object(**put_kwargs)
+    return sha_hex
 
 
 def get_state_config(state_code: str, repo_root: Path) -> dict:
@@ -420,27 +533,80 @@ def build_manifest(
     repo_root: Path,
     sha_map: dict[str, str] | None = None,
     existing_manifest: dict | None = None,
+    *,
+    allow_missing_sha256: bool = False,
 ) -> dict:
     cfg = get_state_config(state_code, repo_root)
     by_name = {x["Name"]: int(x["Size"]) for x in items}
-    shas = sha_map or {}
+    shas: dict[str, str] = {}
+    if sha_map:
+        for k, v in sha_map.items():
+            s = str(v or "").strip().lower()
+            if SHA256_RE.match(s):
+                shas[k] = s
+    existing_shas = extract_existing_sha256_map(existing_manifest)
+    missing_sha256: list[str] = []
 
     def file_entry(name: str, size_bytes: int) -> dict:
-        entry = {"name": name, "sizeBytes": int(size_bytes)}
-        sha = shas.get(name)
+        sz = int(size_bytes)
+        entry: dict = {"name": name, "sizeBytes": sz}
+        sha = shas.get(name) or existing_shas.get((name, sz))
         if sha:
             entry["sha256"] = sha
+        else:
+            missing_sha256.append(name)
         return entry
 
     core_files = [file_entry(n, by_name[n]) for n in cfg["core_files"] if n in by_name]
 
-    # Collect regional LiDAR tiles (either z-x-y Mapterhorn grid or per-region id_lidar_r{N}.pmtiles)
-    lidar_grid = []
-    lidar_re = re.compile(rf"^{state_code}_terrain_hd_(\d+)-(\d+)-(\d+)\.pmtiles\Z")
+    # Index LiDAR tiles by zoom level so split z7 parents are suppressed whenever ANY z8 child exists.
+    lidar_re = re.compile(rf"^{re.escape(state_code)}_terrain_hd_(\d+)-(\d+)-(\d+)\.pmtiles\Z")
+    z8_lidar: dict[tuple[int, int], dict] = {}
+    z7_lidar: dict[tuple[int, int], dict] = {}
+    other_lidar: list[tuple[list[float], dict]] = []
     for x in items:
         m = lidar_re.match(x["Name"])
-        if m:
-            lidar_grid.append({"name": x["Name"], "sizeBytes": int(x["Size"]), "bbox": tile_bbox(*map(int, m.groups()))})
+        if not m:
+            continue
+        z, tx, ty = map(int, m.groups())
+        raw_tile = {"name": x["Name"], "sizeBytes": int(x["Size"])}
+        if z == 8:
+            z8_lidar[(tx, ty)] = raw_tile
+        elif z == 7:
+            z7_lidar[(tx, ty)] = raw_tile
+        else:
+            other_lidar.append((tile_bbox(z, tx, ty), raw_tile))
+
+    def _select_lidar(bbox: list[float], rid: str) -> list[dict]:
+        chosen_by_name: dict[str, dict] = {}
+        for (x8, y8), tile in sorted(z8_lidar.items()):
+            if overlap(bbox, tile_bbox(8, x8, y8)):
+                chosen_by_name[tile["name"]] = file_entry(tile["name"], tile["sizeBytes"])
+        for (x7, y7), tile in sorted(z7_lidar.items()):
+            parent_was_split = any(
+                (x7 * 2 + dx, y7 * 2 + dy) in z8_lidar
+                for dx in (0, 1)
+                for dy in (0, 1)
+            )
+            if parent_was_split:
+                continue
+            if overlap(bbox, tile_bbox(7, x7, y7)):
+                chosen_by_name[tile["name"]] = file_entry(tile["name"], tile["sizeBytes"])
+        for tb, tile in other_lidar:
+            if overlap(bbox, tb):
+                chosen_by_name[tile["name"]] = file_entry(tile["name"], tile["sizeBytes"])
+        # Legacy region-named LiDAR files require an explicit delimiter ('_' or '.') after rid (prevents r1/r10 or r3/r3a collisions).
+        legacy_exact = f"{state_code}_lidar_{rid}.pmtiles"
+        legacy_dot_prefix = f"{state_code}_lidar_{rid}."
+        legacy_under_prefix = f"{state_code}_lidar_{rid}_"
+        for x in items:
+            fname = x["Name"]
+            if fname == legacy_exact or (
+                (fname.startswith(legacy_under_prefix) or fname.startswith(legacy_dot_prefix))
+                and fname.endswith(".pmtiles")
+            ):
+                chosen_by_name[fname] = file_entry(fname, int(x["Size"]))
+        return sorted(chosen_by_name.values(), key=lambda e: e["name"])
 
     # Prefer exact 2-mile buffered bboxes from state regions GeoJSON if present
     geo_bboxes = {}
@@ -481,10 +647,7 @@ def build_manifest(
             for x in items
             if x["Name"].startswith(f"{state_code}_sat_{rid}_z17") and x["Name"].endswith(".pmtiles")
         ]
-        ld = [file_entry(t["name"], t["sizeBytes"]) for t in lidar_grid if overlap(bb, t["bbox"])]
-        for x in items:
-            if x["Name"].startswith(f"{state_code}_lidar_{rid}") and x["Name"].endswith(".pmtiles"):
-                ld.append(file_entry(x["Name"], int(x["Size"])))
+        ld = _select_lidar(bb, rid)
 
         regions.append({
             "id": rid,
@@ -495,6 +658,13 @@ def build_manifest(
             "lidarFiles": ld,
             "ultraZ17Files": z17,
         })
+
+    if missing_sha256 and not allow_missing_sha256:
+        missing_unique = sorted(set(missing_sha256))
+        raise RuntimeError(
+            f"Refusing to build manifest for '{state_code}': missing verified sha256 for "
+            f"{len(missing_unique)} file(s): {', '.join(missing_unique[:10])}"
+        )
 
     manifest = {
         "version": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d-%H%M"),
@@ -509,8 +679,68 @@ def build_manifest(
     if isinstance(existing_manifest, dict):
         for section_key in PRESERVED_MANIFEST_SECTIONS:
             if section_key in existing_manifest and existing_manifest[section_key] is not None:
-                manifest[section_key] = existing_manifest[section_key]
+                manifest[section_key] = copy.deepcopy(existing_manifest[section_key])
     return manifest
+
+
+def publish_state_manifest(
+    state_code: str,
+    repo_root: Path,
+    *,
+    dry_run: bool = False,
+    max_retries: int = 5,
+    retry_delay_sec: float = 0.5,
+    s3=None,
+) -> tuple[dict, dict[str, str], list[dict]]:
+    """Read R2 state, build manifest preserving verified sha256s, and upload with conditional IfMatch CAS retry."""
+    cfg = get_state_config(state_code, repo_root)
+    bucket = cfg["bucket"]
+
+    for attempt in range(1, max(1, max_retries) + 1):
+        items = list_bucket_objects(bucket, s3=s3)
+        existing_manifest, etag = fetch_existing_manifest_with_etag(bucket, s3=s3)
+        size_by_name = {x["Name"]: int(x["Size"]) for x in items}
+        sha_map = fetch_object_sha256_map(
+            bucket,
+            [x["Name"] for x in items],
+            existing_manifest=existing_manifest,
+            size_by_name=size_by_name,
+            s3=s3,
+        )
+        manifest = build_manifest(
+            state_code,
+            items,
+            repo_root,
+            sha_map=sha_map,
+            existing_manifest=existing_manifest,
+        )
+        if dry_run:
+            return manifest, sha_map, items
+
+        with tempfile.TemporaryDirectory(prefix=f"outland_manifest_{state_code}_") as td:
+            tmp_manifest = Path(td) / "manifest.json"
+            tmp_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            try:
+                upload_manifest(bucket, tmp_manifest, if_match=etag, s3=s3)
+                return manifest, sha_map, items
+            except Exception as exc:
+                if _is_precondition_failed(exc):
+                    if attempt >= max_retries:
+                        raise RuntimeError(
+                            f"Failed to publish manifest.json to r2://{bucket} after {max_retries} attempt(s) "
+                            f"due to HTTP 412 PreconditionFailed (concurrent write conflict)"
+                        ) from exc
+                    print(
+                        f"  [CAS-RETRY {attempt}/{max_retries}] HTTP 412 PreconditionFailed on r2://{bucket}/manifest.json; "
+                        f"re-reading latest manifest & re-merging...",
+                        flush=True,
+                    )
+                    if retry_delay_sec > 0:
+                        time.sleep(retry_delay_sec * attempt)
+                    continue
+                raise
+
+    raise RuntimeError(f"Unreachable CAS loop exit for r2://{bucket}/manifest.json")
 
 
 def main():
@@ -525,17 +755,12 @@ def main():
     bucket = cfg["bucket"]
 
     print(f"1/3 Reading R2 bucket '{bucket}' (state={args.state})...")
-    items = list_bucket_objects(bucket)
-    existing_manifest = None
-    if any(x["Name"] == "manifest.json" for x in items):
-        existing_manifest = fetch_existing_manifest(bucket)
-    sha_map = fetch_object_sha256_map(bucket, [x["Name"] for x in items])
-    manifest = build_manifest(
+    if not args.dry_run:
+        print(f"2/3 Building & uploading manifest.json -> r2://{bucket}/manifest.json (with IfMatch CAS)...")
+    manifest, sha_map, items = publish_state_manifest(
         args.state,
-        items,
         repo_root,
-        sha_map=sha_map,
-        existing_manifest=existing_manifest,
+        dry_run=args.dry_run,
     )
 
     gib = 1024.0 ** 3
@@ -554,12 +779,6 @@ def main():
         print("Dry run complete -- manifest not uploaded.")
         return
 
-    with tempfile.TemporaryDirectory(prefix=f"outland_manifest_{args.state}_") as td:
-        tmp_manifest = Path(td) / "manifest.json"
-        tmp_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        print(f"2/3 Uploading manifest.json -> r2://{bucket}/manifest.json...")
-        upload_manifest(bucket, tmp_manifest)
-
     if args.skip_verify or not WORKER_BASE:
         print(f"3/3 Manifest v{manifest['version']} uploaded to r2://{bucket}/manifest.json (HTTP verify skipped).")
         return
@@ -569,7 +788,8 @@ def main():
     req = urllib.request.Request(verify_url, headers={"User-Agent": cfg["user_agent"]})
     with urllib.request.urlopen(req, timeout=20) as resp:
         live = json.loads(resp.read().decode("utf-8"))
-    assert live.get("version") == manifest["version"], f"Version mismatch: live={live.get('version')} expected={manifest['version']}"
+    if live.get("version") != manifest["version"]:
+        raise RuntimeError(f"Version mismatch: live={live.get('version')} expected={manifest['version']}")
     print(f"Worker live! Manifest v{live['version']} ({len(live['core']['files'])} core files, {len(live['regions'])} regions)")
 
 

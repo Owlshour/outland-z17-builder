@@ -15,6 +15,7 @@ Supports all 14 states (id, wy, co, nm, ut, wi, az, nv, sd, ia, in, oh, fl, va):
 import argparse
 import concurrent.futures
 import datetime
+import email.utils
 import hashlib
 import io
 import json
@@ -24,6 +25,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -79,7 +81,10 @@ def get_r2_s3_client():
     )
 
 
-def remote_object_exists(s3, bucket: str, remote_key: str, min_bytes: int = 1_000_000) -> int | None:
+MIN_PMTILES_BYTES = 100_000
+
+
+def remote_object_exists(s3, bucket: str, remote_key: str, min_bytes: int = MIN_PMTILES_BYTES) -> int | None:
     try:
         head = s3.head_object(Bucket=bucket, Key=remote_key)
         sz = int(head.get("ContentLength", 0))
@@ -103,7 +108,10 @@ def upload_verify_and_cleanup(local_path: Path, bucket: str, remote_key: str):
     from boto3.s3.transfer import TransferConfig
 
     local_size = local_path.stat().st_size
-    assert local_size > 100_000, f"Refusing to upload unexpectedly small z17 file: {local_path} ({local_size} B)"
+    if local_size < MIN_PMTILES_BYTES:
+        raise RuntimeError(
+            f"Refusing to upload unexpectedly small z17 file: {local_path} ({local_size} B < {MIN_PMTILES_BYTES} B)"
+        )
     pmtiles_bin = shutil.which("pmtiles")
     if not pmtiles_bin:
         raise RuntimeError("`pmtiles` CLI is required on PATH.")
@@ -117,7 +125,8 @@ def upload_verify_and_cleanup(local_path: Path, bucket: str, remote_key: str):
     s3.upload_file(str(local_path), bucket, remote_key, ExtraArgs={"Metadata": {"sha256": sha_hex}}, Config=cfg)
     head = s3.head_object(Bucket=bucket, Key=remote_key)
     remote_len = int(head["ContentLength"])
-    assert remote_len == local_size, f"Remote Content-Length mismatch: {remote_len} != {local_size}"
+    if remote_len != local_size:
+        raise RuntimeError(f"Remote Content-Length mismatch: {remote_len} != {local_size}")
     mb_s = (local_size / (1024.0 * 1024.0)) / max(0.1, time.time() - t0)
     print(f"[VERIFIED] HEAD={remote_len:,} ({mb_s:.1f} MB/s) for {remote_key}", flush=True)
     os.remove(local_path)
@@ -256,37 +265,81 @@ def compute_jobs_bbox(jobs, fallback_bbox):
     return [round(min_w, 6), round(min_s, 6), round(max_e, 6), round(max_n, 6)]
 
 
-class SasTokenManager:
-    """Thread-safe Planetary Computer NAIP SAS token fetcher with automatic refresh."""
+def _parse_retry_after(header_val: str | None, max_wait: float = 120.0) -> float | None:
+    """Parse HTTP Retry-After header (delta-seconds or HTTP-date) into bounded seconds."""
+    if not header_val:
+        return None
+    raw = str(header_val).strip()
+    if not raw:
+        return None
+    try:
+        sec = float(raw)
+        if math.isfinite(sec) and sec >= 0.0:
+            return min(sec, max_wait)
+        return None
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        delta = (dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        return min(max(0.0, delta), max_wait)
+    except Exception:
+        return None
 
-    def __init__(self, refresh_sec: int = 1800):
+
+class SasTokenManager:
+    """Thread-safe Planetary Computer NAIP SAS token fetcher with automatic refresh and force-refresh cooldown."""
+
+    def __init__(self, refresh_sec: int = 1800, force_cooldown_sec: float = 15.0):
         self._lock = threading.Lock()
         self._token = ""
-        self._fetched_at = 0.0
+        self._fetched_at: float | None = None
         self._refresh_sec = refresh_sec
+        self._force_cooldown_sec = force_cooldown_sec
 
-    def get_token(self, force: bool = False) -> str:
+    def get_token(self, force: bool = False, failed_token: str | None = None) -> str:
         import requests
 
         with self._lock:
-            now = time.time()
-            if not force and self._token and (now - self._fetched_at) < self._refresh_sec:
-                return self._token
+            now = time.monotonic()
+            if self._token and self._fetched_at is not None:
+                age = now - self._fetched_at
+                if not force and age < self._refresh_sec:
+                    return self._token
+                if force:
+                    if failed_token and self._token != failed_token:
+                        return self._token
+                    if age < self._force_cooldown_sec:
+                        return self._token
             for attempt in range(5):
+                delay = min(60.0, 1.5 * (2 ** attempt))
                 try:
                     r = requests.get(MPC_SAS_TOKEN_URL, timeout=20)
                     if r.status_code == 200:
                         tok = r.json()["token"]
                         self._token = tok
-                        self._fetched_at = time.time()
+                        self._fetched_at = time.monotonic()
                         return tok
+                    if r.status_code == 429:
+                        ra = _parse_retry_after(r.headers.get("Retry-After"))
+                        if ra is not None:
+                            delay = ra
                 except Exception:
                     pass
-                time.sleep(1.5 * (attempt + 1))
+                if attempt + 1 < 5:
+                    time.sleep(delay)
             raise RuntimeError("Failed to obtain Planetary Computer NAIP SAS token.")
 
 
-def query_newest_naip_cogs(bbox_ll: list[float]) -> list[dict]:
+def query_newest_naip_cogs(
+    bbox_ll: list[float],
+    *,
+    max_pages: int = 200,
+    max_attempts: int = 6,
+    base_backoff: float = 2.0,
+) -> list[dict]:
     """
     Query Planetary Computer STAC for all USDA NAIP COGs overlapping bbox_ll,
     deduplicating per USGS DOQQ quad to keep only the newest acquisition year (2023-2025).
@@ -295,8 +348,6 @@ def query_newest_naip_cogs(bbox_ll: list[float]) -> list[dict]:
 
     pad = 0.02
     search_bbox = [bbox_ll[0] - pad, bbox_ll[1] - pad, bbox_ll[2] + pad, bbox_ll[3] + pad]
-    session = requests.Session()
-    session.headers.update({"User-Agent": "OutlandMaps-Z17Builder/2.0"})
 
     end_utc = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=365)).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
@@ -313,73 +364,96 @@ def query_newest_naip_cogs(bbox_ll: list[float]) -> list[dict]:
     method = "POST"
     pages = 0
 
-    while url and pages < 60:
-        pages += 1
-        resp = None
-        for attempt in range(5):
-            try:
-                if method == "POST":
-                    resp = session.post(url, json=body, timeout=40)
-                else:
-                    resp = session.get(url, timeout=40)
-                if resp.status_code == 200:
-                    break
-            except Exception:
-                pass
-            time.sleep(2.0 * (attempt + 1))
-        if resp is None or resp.status_code != 200:
-            raise RuntimeError(f"Planetary Computer STAC search failed (page {pages})")
-        data = resp.json()
-        for feat in data.get("features") or []:
-            href = (feat.get("assets") or {}).get("image", {}).get("href")
-            fbb = feat.get("bbox")
-            if not href or not fbb or len(fbb) != 4:
-                continue
-            fid = str(feat.get("id") or "")
-            props = feat.get("properties") or {}
-            try:
-                year = int(str(props.get("naip:year") or "0").strip())
-            except Exception:
-                year = 0
-            dt = str(props.get("datetime") or "")
-            gsd = float(props.get("gsd") or 1.0)
-            m = QUAD_KEY_RE.search(fid)
-            if m:
-                qkey = m.group(1).lower()
-            else:
-                qkey = f"{round((fbb[0]+fbb[2])/2, 3)}_{round((fbb[1]+fbb[3])/2, 3)}"
-            cand = {
-                "id": fid,
-                "quad": qkey,
-                "href": href,
-                "bbox": [float(fbb[0]), float(fbb[1]), float(fbb[2]), float(fbb[3])],
-                "year": year,
-                "dt": dt,
-                "gsd": gsd,
-            }
-            prev = best_by_quad.get(qkey)
-            # Prefer newest NAIP year, then higher resolution (lower gsd), then latest datetime.
-            if prev is None or (cand["year"], -cand["gsd"], cand["dt"]) > (prev["year"], -prev["gsd"], prev["dt"]):
-                best_by_quad[qkey] = cand
+    with requests.Session() as session:
+        session.headers.update({"User-Agent": "OutlandMaps-Z17Builder/2.0"})
 
-        next_link = None
-        for lk in data.get("links") or []:
-            if lk.get("rel") == "next":
-                next_link = lk
-                break
-        if not next_link:
-            break
-        url = next_link.get("href")
-        if next_link.get("method", "GET").upper() == "POST":
-            method = "POST"
-            next_body = next_link.get("body")
-            if isinstance(next_body, dict):
-                if next_link.get("merge"):
-                    body = {**body, **next_body}
+        while url:
+            if pages >= max_pages:
+                raise RuntimeError(
+                    f"Planetary Computer STAC search exceeded page cap ({max_pages} pages) with remaining 'next' link; "
+                    f"refusing to silently truncate NAIP items."
+                )
+            pages += 1
+            resp = None
+            for attempt in range(max_attempts):
+                delay = min(60.0, base_backoff * (2 ** attempt))
+                try:
+                    if method == "POST":
+                        resp = session.post(url, json=body, timeout=40)
+                    else:
+                        resp = session.get(url, timeout=40)
+                    if resp.status_code == 200:
+                        break
+                    if resp.status_code == 429 or 500 <= resp.status_code < 600:
+                        if resp.status_code in (429, 503):
+                            ra = _parse_retry_after((resp.headers or {}).get("Retry-After"))
+                            if ra is not None:
+                                delay = ra
+                    else:
+                        # Non-retryable 4xx client error.
+                        break
+                except Exception:
+                    resp = None
+                if attempt + 1 < max_attempts:
+                    time.sleep(delay)
+
+            if resp is None or resp.status_code != 200:
+                status_detail = f"HTTP {resp.status_code}" if resp is not None else "network error"
+                raise RuntimeError(f"Planetary Computer STAC search failed (page {pages}, {status_detail})")
+
+            data = resp.json()
+            for feat in data.get("features") or []:
+                href = (feat.get("assets") or {}).get("image", {}).get("href")
+                fbb = feat.get("bbox")
+                if not href or not fbb or len(fbb) != 4:
+                    continue
+                fid = str(feat.get("id") or "")
+                props = feat.get("properties") or {}
+                try:
+                    year = int(str(props.get("naip:year") or "0").strip())
+                except Exception:
+                    year = 0
+                dt = str(props.get("datetime") or "")
+                gsd = float(props.get("gsd") or 1.0)
+                m = QUAD_KEY_RE.search(fid)
+                if m:
+                    qkey = m.group(1).lower()
                 else:
-                    body = next_body
-        else:
-            method = "GET"
+                    qkey = f"{round((fbb[0]+fbb[2])/2, 3)}_{round((fbb[1]+fbb[3])/2, 3)}"
+                cand = {
+                    "id": fid,
+                    "quad": qkey,
+                    "href": href,
+                    "bbox": [float(fbb[0]), float(fbb[1]), float(fbb[2]), float(fbb[3])],
+                    "year": year,
+                    "dt": dt,
+                    "gsd": gsd,
+                }
+                prev = best_by_quad.get(qkey)
+                # Prefer newest NAIP year, then higher resolution (lower gsd), then latest datetime.
+                if prev is None or (cand["year"], -cand["gsd"], cand["dt"]) > (prev["year"], -prev["gsd"], prev["dt"]):
+                    best_by_quad[qkey] = cand
+
+            next_link = None
+            for lk in data.get("links") or []:
+                if lk.get("rel") == "next":
+                    next_link = lk
+                    break
+            if not next_link:
+                break
+            url = next_link.get("href")
+            if not url:
+                break
+            if next_link.get("method", "GET").upper() == "POST":
+                method = "POST"
+                next_body = next_link.get("body")
+                if isinstance(next_body, dict):
+                    if next_link.get("merge"):
+                        body = {**body, **next_body}
+                    else:
+                        body = next_body
+            else:
+                method = "GET"
 
     cogs = list(best_by_quad.values())
     cogs.sort(key=lambda c: (-c["year"], c["gsd"], c["id"]))
@@ -410,6 +484,7 @@ class ThreadLocalCogCache:
         from rasterio.enums import Resampling
         from rasterio.vrt import WarpedVRT
 
+        prev_token: str | None = None
         cache = self._cache()
         if not force_reopen and href in cache:
             entry = cache.pop(href)
@@ -417,25 +492,35 @@ class ThreadLocalCogCache:
             if (time.time() - entry["opened_at"]) < 1500:
                 cache[href] = entry
                 return entry["vrt"]
+            prev_token = entry.get("token")
             self._close_entry(entry)
         elif href in cache:
-            self._close_entry(cache.pop(href))
+            old_entry = cache.pop(href)
+            prev_token = old_entry.get("token")
+            self._close_entry(old_entry)
 
         while len(cache) >= self._max_open:
             _, old = cache.popitem(last=False)
             self._close_entry(old)
 
-        tok = self._sas_mgr.get_token(force=force_reopen)
+        tok = self._sas_mgr.get_token(force=force_reopen, failed_token=prev_token)
         signed_url = f"{href}?{tok}"
         src = rasterio.open(signed_url)
-        vrt = WarpedVRT(
-            src,
-            crs="EPSG:3857",
-            resampling=Resampling.bilinear,
-            src_nodata=0,
-            nodata=0,
-        )
-        entry = {"src": src, "vrt": vrt, "opened_at": time.time()}
+        try:
+            vrt = WarpedVRT(
+                src,
+                crs="EPSG:3857",
+                resampling=Resampling.bilinear,
+                src_nodata=0,
+                nodata=0,
+            )
+        except Exception:
+            try:
+                src.close()
+            except Exception:
+                pass
+            raise
+        entry = {"src": src, "vrt": vrt, "opened_at": time.time(), "token": tok}
         cache[href] = entry
         return vrt
 
@@ -554,161 +639,162 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
         pmtiles_file = td_path / out_name
 
         conn = sqlite3.connect(str(mbtiles))
-        cur = conn.cursor()
-        cur.execute("PRAGMA journal_mode=OFF;")
-        cur.execute("PRAGMA synchronous=OFF;")
-        cur.execute("CREATE TABLE metadata (name TEXT, value TEXT);")
-        cur.execute("""
-            CREATE TABLE tiles (
-                zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB,
-                PRIMARY KEY (zoom_level, tile_column, tile_row)
-            );
-        """)
-        meta = {
-            "name": f"{state_name} {region['title']} Ultra-HD NAIP (z17)",
-            "format": "webp",
-            "type": "baselayer",
-            "bounds": f"{part_bbox[0]},{part_bbox[1]},{part_bbox[2]},{part_bbox[3]}",
-            "minzoom": "17",
-            "maxzoom": "17",
-            "attribution": "USDA NAIP (Public Domain) via Planetary Computer",
-        }
-        cur.executemany("INSERT INTO metadata(name, value) VALUES (?, ?)", meta.items())
-        conn.commit()
+        try:
+            cur = conn.cursor()
+            cur.execute("PRAGMA journal_mode=OFF;")
+            cur.execute("PRAGMA synchronous=OFF;")
+            cur.execute("CREATE TABLE metadata (name TEXT, value TEXT);")
+            cur.execute("""
+                CREATE TABLE tiles (
+                    zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB,
+                    PRIMARY KEY (zoom_level, tile_column, tile_row)
+                );
+            """)
+            meta = {
+                "name": f"{state_name} {region['title']} Ultra-HD NAIP (z17)",
+                "format": "webp",
+                "type": "baselayer",
+                "bounds": f"{part_bbox[0]},{part_bbox[1]},{part_bbox[2]},{part_bbox[3]}",
+                "minzoom": "17",
+                "maxzoom": "17",
+                "attribution": "USDA NAIP (Public Domain) via Planetary Computer",
+            }
+            cur.executemany("INSERT INTO metadata(name, value) VALUES (?, ?)", meta.items())
+            conn.commit()
 
-        def render_super(entry):
-            _, py, px, hits, sub_items = entry
-            xmin = -HALF_WM + px * span14
-            xmax = xmin + span14
-            ymax = HALF_WM - py * span14
-            ymin = ymax - span14
+            def render_super(entry):
+                _, py, px, hits, sub_items = entry
+                xmin = -HALF_WM + px * span14
+                xmax = xmin + span14
+                ymax = HALF_WM - py * span14
+                ymin = ymax - span14
 
-            canvas = np.zeros((2048, 2048, 3), dtype=np.uint8)
-            filled = np.zeros((2048, 2048), dtype=bool)
-            had_transient_err = False
+                canvas = np.zeros((2048, 2048, 3), dtype=np.uint8)
+                filled = np.zeros((2048, 2048), dtype=bool)
+                had_transient_err = False
 
-            for cog in hits[:4]:
-                if filled.all():
-                    break
-                href = cog["href"]
-                arr = None
-                last_exc = None
-                for attempt in range(3):
-                    try:
-                        vrt = cog_cache.get_vrt(href, force_reopen=(attempt > 0))
-                        win = from_bounds(xmin, ymin, xmax, ymax, transform=vrt.transform)
-                        full_win = Window(0, 0, vrt.width, vrt.height)
-                        try:
-                            inter = win.intersection(full_win)
-                        except Exception:
-                            arr = None
-                            last_exc = None
-                            break
-                        if inter.width < 1.0 or inter.height < 1.0:
-                            arr = None
-                            last_exc = None
-                            break
-                        cx0 = max(0, min(2048, int(round((inter.col_off - win.col_off) * 2048.0 / win.width))))
-                        cx1 = max(0, min(2048, int(round((inter.col_off + inter.width - win.col_off) * 2048.0 / win.width))))
-                        cy0 = max(0, min(2048, int(round((inter.row_off - win.row_off) * 2048.0 / win.height))))
-                        cy1 = max(0, min(2048, int(round((inter.row_off + inter.height - win.row_off) * 2048.0 / win.height))))
-                        if cx1 <= cx0 or cy1 <= cy0:
-                            arr = None
-                            last_exc = None
-                            break
-                        sub = vrt.read(
-                            indexes=[1, 2, 3],
-                            window=inter,
-                            out_shape=(3, cy1 - cy0, cx1 - cx0),
-                        )
-                        arr = np.zeros((3, 2048, 2048), dtype=np.uint8)
-                        arr[:, cy0:cy1, cx0:cx1] = sub
-                        last_exc = None
+                for cog in hits[:4]:
+                    if filled.all():
                         break
-                    except Exception as exc:
-                        last_exc = exc
-                        with err_lock:
-                            if err_logged[0] < 12:
-                                err_logged[0] += 1
-                                safe_err = re.sub(r"([?&](?:sig|se|sp|st|skt|ske|sks|skv)=)[^&\s'\"]+", r"\1REDACTED", str(exc))
-                                print(f"  [COG-ERR #{err_logged[0]}] attempt={attempt+1} {cog['id']}: {type(exc).__name__}: {safe_err}", flush=True)
-                        low_msg = str(exc).lower()
-                        if "404" in low_msg or "does not exist" in low_msg or "not found" in low_msg:
-                            break
-                        time.sleep(1.0 * (attempt + 1))
-                if last_exc is not None:
-                    low_msg = str(last_exc).lower()
-                    if not ("404" in low_msg or "does not exist" in low_msg or "not found" in low_msg):
-                        had_transient_err = True
-                if arr is None or arr.shape != (3, 2048, 2048):
-                    continue
-                rgb = np.transpose(arr, (1, 2, 0))
-                valid = (rgb[:, :, 0] | rgb[:, :, 1] | rgb[:, :, 2]) > 0
-                write_mask = valid & (~filled)
-                if write_mask.any():
-                    canvas[write_mask] = rgb[write_mask]
-                    filled |= write_mask
-
-            if not filled.any():
-                n_sub = len(sub_items)
-                return ([], n_sub, 0) if had_transient_err else ([], 0, n_sub)
-
-            rows = []
-            for z, x, y, tms_y in sub_items:
-                dx, dy = x - (px << 3), y - (py << 3)
-                y0, x0 = dy * 256, dx * 256
-                tile_mask = filled[y0:y0 + 256, x0:x0 + 256]
-                if not tile_mask.any():
-                    continue
-                im = Image.fromarray(canvas[y0:y0 + 256, x0:x0 + 256], mode="RGB")
-                buf = io.BytesIO()
-                im.save(buf, format="WEBP", quality=quality, method=1)
-                rows.append((z, x, tms_y, buf.getvalue()))
-            missing = len(sub_items) - len(rows)
-            err_tiles = missing if (missing > 0 and had_transient_err) else 0
-            nodata_tiles = missing if (missing > 0 and not had_transient_err) else 0
-            return (rows, err_tiles, nodata_tiles)
-
-        attempted_cog_tiles = sum(len(e[4]) for e in super_entries)
-        written = 0
-        http_errors = 0
-        no_data_404 = len(jobs) - attempted_cog_tiles
-        done_tiles = 0
-        t0 = time.time()
-        workers = max(1, min(threads, 8))
-
-        with rasterio.Env(**gdal_env):
-            try:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-                    for i in range(0, len(super_entries), 32):
-                        slice_sup = super_entries[i:i + 32]
-                        futs = [ex.submit(render_super, e) for e in slice_sup]
-                        batch = []
-                        for fut in concurrent.futures.as_completed(futs):
-                            rows, err_cnt, nd_cnt = fut.result()
-                            http_errors += err_cnt
-                            no_data_404 += nd_cnt
-                            if rows:
-                                batch.extend(rows)
-                        if batch:
-                            cur.executemany("INSERT OR REPLACE INTO tiles VALUES (?,?,?,?)", batch)
-                            conn.commit()
-                            written += len(batch)
-                        done_tiles += sum(len(e[4]) for e in slice_sup)
-                        if done_tiles >= 1500 and written == 0 and http_errors > 0:
-                            raise RuntimeError(f"Fail-fast: 0/{done_tiles} tiles written ({http_errors} transient errors) for {out_name} — check [COG-ERR] logs above")
-                        if (i // 32) % 3 == 0 or (i + 32) >= len(super_entries):
-                            rate = done_tiles / max(1.0, time.time() - t0)
-                            print(
-                                f"  [{out_name}] {done_tiles:,}/{attempted_cog_tiles:,} "
-                                f"({100.0 * done_tiles / max(1, attempted_cog_tiles):.1f}%) | "
-                                f"{written:,} ok | {http_errors:,} err | {no_data_404:,} nodata | {rate:.1f} t/s",
-                                flush=True,
+                    href = cog["href"]
+                    arr = None
+                    last_exc = None
+                    for attempt in range(3):
+                        try:
+                            vrt = cog_cache.get_vrt(href, force_reopen=(attempt > 0))
+                            win = from_bounds(xmin, ymin, xmax, ymax, transform=vrt.transform)
+                            full_win = Window(0, 0, vrt.width, vrt.height)
+                            try:
+                                inter = win.intersection(full_win)
+                            except Exception:
+                                arr = None
+                                last_exc = None
+                                break
+                            if inter.width < 1.0 or inter.height < 1.0:
+                                arr = None
+                                last_exc = None
+                                break
+                            cx0 = max(0, min(2048, int(round((inter.col_off - win.col_off) * 2048.0 / win.width))))
+                            cx1 = max(0, min(2048, int(round((inter.col_off + inter.width - win.col_off) * 2048.0 / win.width))))
+                            cy0 = max(0, min(2048, int(round((inter.row_off - win.row_off) * 2048.0 / win.height))))
+                            cy1 = max(0, min(2048, int(round((inter.row_off + inter.height - win.row_off) * 2048.0 / win.height))))
+                            if cx1 <= cx0 or cy1 <= cy0:
+                                arr = None
+                                last_exc = None
+                                break
+                            sub = vrt.read(
+                                indexes=[1, 2, 3],
+                                window=inter,
+                                out_shape=(3, cy1 - cy0, cx1 - cx0),
                             )
-            finally:
-                cog_cache.close_all()
+                            arr = np.zeros((3, 2048, 2048), dtype=np.uint8)
+                            arr[:, cy0:cy1, cx0:cx1] = sub
+                            last_exc = None
+                            break
+                        except Exception as exc:
+                            last_exc = exc
+                            with err_lock:
+                                if err_logged[0] < 12:
+                                    err_logged[0] += 1
+                                    safe_err = re.sub(r"([?&](?:sig|se|sp|st|skt|ske|sks|skv)=)[^&\s'\"]+", r"\1REDACTED", str(exc))
+                                    print(f"  [COG-ERR #{err_logged[0]}] attempt={attempt+1} {cog['id']}: {type(exc).__name__}: {safe_err}", flush=True)
+                            low_msg = str(exc).lower()
+                            if "404" in low_msg or "does not exist" in low_msg or "not found" in low_msg:
+                                break
+                            time.sleep(1.0 * (attempt + 1))
+                    if last_exc is not None:
+                        low_msg = str(last_exc).lower()
+                        if not ("404" in low_msg or "does not exist" in low_msg or "not found" in low_msg):
+                            had_transient_err = True
+                    if arr is None or arr.shape != (3, 2048, 2048):
+                        continue
+                    rgb = np.transpose(arr, (1, 2, 0))
+                    valid = (rgb[:, :, 0] | rgb[:, :, 1] | rgb[:, :, 2]) > 0
+                    write_mask = valid & (~filled)
+                    if write_mask.any():
+                        canvas[write_mask] = rgb[write_mask]
+                        filled |= write_mask
 
-        conn.close()
+                if not filled.any():
+                    n_sub = len(sub_items)
+                    return ([], n_sub, 0) if had_transient_err else ([], 0, n_sub)
+
+                rows = []
+                for z, x, y, tms_y in sub_items:
+                    dx, dy = x - (px << 3), y - (py << 3)
+                    y0, x0 = dy * 256, dx * 256
+                    tile_mask = filled[y0:y0 + 256, x0:x0 + 256]
+                    if not tile_mask.any():
+                        continue
+                    im = Image.fromarray(canvas[y0:y0 + 256, x0:x0 + 256], mode="RGB")
+                    buf = io.BytesIO()
+                    im.save(buf, format="WEBP", quality=quality, method=1)
+                    rows.append((z, x, tms_y, buf.getvalue()))
+                missing = len(sub_items) - len(rows)
+                err_tiles = missing if (missing > 0 and had_transient_err) else 0
+                nodata_tiles = missing if (missing > 0 and not had_transient_err) else 0
+                return (rows, err_tiles, nodata_tiles)
+
+            attempted_cog_tiles = sum(len(e[4]) for e in super_entries)
+            written = 0
+            http_errors = 0
+            no_data_404 = len(jobs) - attempted_cog_tiles
+            done_tiles = 0
+            t0 = time.time()
+            workers = max(1, min(threads, 8))
+
+            with rasterio.Env(**gdal_env):
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+                        for i in range(0, len(super_entries), 32):
+                            slice_sup = super_entries[i:i + 32]
+                            futs = [ex.submit(render_super, e) for e in slice_sup]
+                            batch = []
+                            for fut in concurrent.futures.as_completed(futs):
+                                rows, err_cnt, nd_cnt = fut.result()
+                                http_errors += err_cnt
+                                no_data_404 += nd_cnt
+                                if rows:
+                                    batch.extend(rows)
+                            if batch:
+                                cur.executemany("INSERT OR REPLACE INTO tiles VALUES (?,?,?,?)", batch)
+                                conn.commit()
+                                written += len(batch)
+                            done_tiles += sum(len(e[4]) for e in slice_sup)
+                            if done_tiles >= 1500 and written == 0 and http_errors > 0:
+                                raise RuntimeError(f"Fail-fast: 0/{done_tiles} tiles written ({http_errors} transient errors) for {out_name} — check [COG-ERR] logs above")
+                            if (i // 32) % 3 == 0 or (i + 32) >= len(super_entries):
+                                rate = done_tiles / max(1.0, time.time() - t0)
+                                print(
+                                    f"  [{out_name}] {done_tiles:,}/{attempted_cog_tiles:,} "
+                                    f"({100.0 * done_tiles / max(1, attempted_cog_tiles):.1f}%) | "
+                                    f"{written:,} ok | {http_errors:,} err | {no_data_404:,} nodata | {rate:.1f} t/s",
+                                    flush=True,
+                                )
+                finally:
+                    cog_cache.close_all()
+        finally:
+            conn.close()
         max_allowed_errors = max(25, int(attempted_cog_tiles * 0.05))
         if written == 0 or http_errors > max_allowed_errors:
             raise RuntimeError(
@@ -721,7 +807,7 @@ def build_z17_part(state_code, state_name, bucket, region, jobs, out_name, quali
         upload_verify_and_cleanup(pmtiles_file, bucket, out_name)
 
 
-def main():
+def main(argv: list[str] | None = None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--state", required=True)
     ap.add_argument("--regions", default="all")
@@ -731,7 +817,11 @@ def main():
     ap.add_argument("--max-tiles-per-part", type=int, default=160000)
     ap.add_argument("--part-index", type=int, default=None, help="Build only this 0-based part index within the region")
     ap.add_argument("--check-r2", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+
+    if args.part_index is not None and args.part_index < 0:
+        print(f"ERROR: --part-index must be >= 0 (got {args.part_index})", file=sys.stderr, flush=True)
+        sys.exit(2)
 
     st = args.state.strip().lower()
     state_name, regions = load_state_regions(st, load_geometry=not args.list_regions)
@@ -748,10 +838,21 @@ def main():
     )
 
     for rid in wanted:
+        if rid not in reg_map:
+            print(f"ERROR: unknown region '{rid}' for state '{st}'", file=sys.stderr, flush=True)
+            sys.exit(2)
         reg = reg_map[rid]
         jobs = enumerate_z17_tiles(reg)
         parts = partition_jobs(jobs, args.max_tiles_per_part)
         print(f"State={st} Region={rid} -> {len(jobs):,} z17 tiles across {len(parts)} part(s)", flush=True)
+        if args.part_index is not None and not (0 <= args.part_index < len(parts)):
+            print(
+                f"ERROR: --part-index {args.part_index} is out of range for {st}/{rid} "
+                f"(valid range: 0..{len(parts) - 1}, total_parts={len(parts)})",
+                file=sys.stderr,
+                flush=True,
+            )
+            sys.exit(2)
         for idx, pjobs in enumerate(parts):
             if args.part_index is not None and idx != args.part_index:
                 continue

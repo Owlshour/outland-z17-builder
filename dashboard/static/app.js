@@ -21,6 +21,19 @@
       .replace(/'/g, "&#39;");
   }
 
+  function safeHttpsUrl(val) {
+    if (typeof val !== "string") return null;
+    const trimmed = val.trim();
+    if (!/^https:\/\//i.test(trimmed)) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "https:") return null;
+      return parsed.href;
+    } catch {
+      return null;
+    }
+  }
+
   function fmtBytes(bytes) {
     const b = Number(bytes || 0);
     if (b <= 0) return "0 B";
@@ -327,6 +340,7 @@
       const fillCls = j.conclusion === "failure"
         ? "fill-rose"
         : (j.kind === "manifest" ? "fill-emerald" : "fill-violet");
+      const jobUrl = safeHttpsUrl(j.html_url);
 
       return `
         <div class="runner-row ${isRunning ? "running" : ""}">
@@ -339,7 +353,7 @@
             <div class="runner-right mono">
               <span class="${statusPillCls}">${escHtml(statusText)}</span>
               <span class="live-elapsed" ${elapsedAttr}>${fmtDuration(j.elapsed_sec)}</span>
-              ${j.html_url ? `<a class="gh-link" href="${escHtml(j.html_url)}" target="_blank" rel="noopener">GHA ↗</a>` : ""}
+              ${jobUrl ? `<a class="gh-link" href="${escHtml(jobUrl)}" target="_blank" rel="noopener noreferrer">GHA ↗</a>` : ""}
             </div>
           </div>
           <div class="progress-track sm">
@@ -381,6 +395,7 @@
           ${regions.map((r) => {
             const stCls = r.status === "complete" ? "pill-ok" : (r.status === "active" ? "badge-accent" : "pill-warn");
             const stTxt = r.status === "complete" ? "100% DONE" : (r.status === "active" ? "RUNNING" : r.status.toUpperCase());
+            const runnerUrl = safeHttpsUrl(r.runner_url);
             return `
               <tr style="cursor:pointer;" data-open-state="${escHtml(r.state)}">
                 <td class="mono" style="white-space:nowrap;">
@@ -397,7 +412,7 @@
                 <td class="mono" style="white-space:nowrap;">${Number(r.gib || 0).toFixed(2)} GiB</td>
                 <td class="mono" style="white-space:nowrap;">
                   <span class="${stCls}">${stTxt}</span>
-                  ${r.runner_url ? ` <a class="gh-link" href="${escHtml(r.runner_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">↗</a>` : ""}
+                  ${runnerUrl ? ` <a class="gh-link" href="${escHtml(runnerUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">↗</a>` : ""}
                 </td>
               </tr>
             `;
@@ -470,6 +485,8 @@
         return `<span class="part-chip ${p.done ? "done" : ""}" title="${escHtml(tip)}">${escHtml(p.label)}</span>`;
       }).join("");
 
+      const rgRunnerUrl = safeHttpsUrl(rg.runner_url);
+
       return `
         <div class="drawer-reg-box ${boxCls}">
           <div class="card-head" style="margin-bottom:4px;">
@@ -479,7 +496,7 @@
             </div>
             <div class="mono" style="text-align:right;">
               <strong>${rg.parts_done}/${rg.parts_planned}</strong> (${rg.pct}%)
-              <div class="muted small">${Number(rg.gib || 0).toFixed(2)} GiB${rg.runner_url ? ` • <a class="gh-link" href="${escHtml(rg.runner_url)}" target="_blank" rel="noopener">GHA ↗</a>` : ""}</div>
+              <div class="muted small">${Number(rg.gib || 0).toFixed(2)} GiB${rgRunnerUrl ? ` • <a class="gh-link" href="${escHtml(rgRunnerUrl)}" target="_blank" rel="noopener noreferrer">GHA ↗</a>` : ""}</div>
             </div>
           </div>
           <div class="progress-track sm">

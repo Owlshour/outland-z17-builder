@@ -2,3 +2,12 @@ __pycache__/
 *.pyc
 .env*
 runs/
+*.key
+*.pem
+*.p8
+*.pmtiles
+*.tmp
+*.log
+.pytest_cache/
+*credentials*.json
+*service*account*.json
